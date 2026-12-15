@@ -137,6 +137,9 @@ PlasmaForge enforces a strict safety boundary across all customization workflows
 ### Quick Start
 
 ```bash
+# Run read-only KDE Plasma 6 environment diagnostics (zero desktop changes)
+.venv/bin/python run.py --diagnostics
+
 # Launch PlasmaForge
 .venv/bin/python run.py
 
@@ -150,7 +153,7 @@ PlasmaForge enforces a strict safety boundary across all customization workflows
 
 ---
 
-## Automated Test Suite
+## Automated Test Suite & Real KDE Plasma 6 Validation
 
 Run the full test suite in offscreen mode:
 
@@ -161,15 +164,22 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
 ### Current Verification Status
 
 In the headless Ubuntu 24.04 validation environment (without a running KDE Plasma 6 session):
-- **Full pytest suite**: **167 passed, 4 skipped, 0 failed**
+- **Full pytest suite**: **172 passed, 4 skipped, 0 failed**
   - The 4 skipped tests are live KDE Plasma 6 D-Bus tests in `tests/test_e2e_desktop_validation.py` and `tests/test_kde_plasma6_integration.py` that automatically skip when no live Plasma 6 D-Bus session is active.
 - **Offscreen QML smoke test** (`run.py --offscreen`): **Passed**
+- **Read-only diagnostics CLI** (`run.py --diagnostics`): **Passed**
 - **Screenshot UI verification**: Verified all 7 views at `800×560` and `1100×720`, complex views at `1440×900`, empty states, toast notifications, and confirmation modals using Qt's offscreen software renderer.
+
+### Validating on a Real KDE Plasma 6 Wayland Desktop
+
+Follow the step-by-step non-destructive manual runbook in [docs/KDE_PLASMA6_VALIDATION.md](docs/KDE_PLASMA6_VALIDATION.md).
 
 To run the opt-in live disposable panel edit round-trip on a real KDE Plasma 6 Wayland desktop (creates a temporary panel, edits and reverts it, then deletes it without touching existing user panels):
 
 ```bash
-PLASMAFORGE_LIVE_KDE_TESTS=1 .venv/bin/pytest tests/test_kde_plasma6_integration.py -v
+PLASMAFORGE_LIVE_KDE_TESTS=1 .venv/bin/pytest \
+  tests/test_kde_plasma6_integration.py \
+  tests/test_e2e_desktop_validation.py -v
 ```
 
 ---
