@@ -305,3 +305,64 @@ def test_dependency_inspection_recognizes_installed_third_party_assets(
     _, _, warnings = applier.analyze_theme_impact(theme_info)
     assert warnings == []
 
+
+def test_global_theme_verification_mismatch_triggers_automatic_rollback(tmp_path: Path) -> None:
+    """If plasma-apply-lookandfeel exits 0 without updating LookAndFeelPackage, verification must fail and roll back."""
+    config_dir, theme_dir, theme_info = _setup_theme_fixture(tmp_path)
+    backup_mgr = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=config_dir)
+
+    inspector = MagicMock(spec=ThemePackageInspector)
+    inspector.list_installed_themes.return_value = [theme_info]
+
+    initial_content = (config_dir / "kdeglobals").read_text()
+
+    mock_tool = tmp_path / "fake-plasma-apply-lookandfeel"
+    mock_tool.write_text("#!/bin/sh\nexit 0\n")
+    mock_tool.chmod(0o755)
+
+    applier = GlobalThemeApplier(
+        backup_manager=backup_mgr,
+        safe_mode=False,
+        source_config_dir=config_dir,
+        tool_binary=str(mock_tool),
+        inspector=inspector,
+    )
+
+    def noop_execute(tool_args):
+        # Tool returns 0 but leaves LookAndFeelPackage pointing to old theme
+        return subprocess.CompletedProcess(args=tool_args, returncode=0, stdout="", stderr="")
+
+    with patch.object(applier, "_execute_apply_command", side_effect=noop_execute):
+        result = applier.apply_theme(theme_info.id)
+
+    assert result.success is False
+    assert result.rolled_back is True
+    assert "Verification failed" in result.message
+    assert result.backup_id != ""
+    assert (config_dir / "kdeglobals").read_text() == initial_content
+
+
+def test_global_theme_live_mode_rejects_missing_binary(tmp_path: Path) -> None:
+    """Live Mode must report missing plasma-apply-lookandfeel clearly without modifying files."""
+    config_dir, theme_dir, theme_info = _setup_theme_fixture(tmp_path)
+    backup_mgr = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=config_dir)
+
+    inspector = MagicMock(spec=ThemePackageInspector)
+    inspector.list_installed_themes.return_value = [theme_info]
+
+    initial_content = (config_dir / "kdeglobals").read_text()
+    applier = GlobalThemeApplier(
+        backup_manager=backup_mgr,
+        safe_mode=False,
+        source_config_dir=config_dir,
+        tool_binary="",
+        inspector=inspector,
+    )
+
+    result = applier.apply_theme(theme_info.id)
+    assert result.success is False
+    assert result.is_dry_run is False
+    assert "plasma-apply-lookandfeel" in result.message
+    assert (config_dir / "kdeglobals").read_text() == initial_content
+
+

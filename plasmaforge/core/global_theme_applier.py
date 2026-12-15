@@ -456,6 +456,19 @@ class GlobalThemeApplier:
                 dependencies=dependencies,
             )
 
+        # 3b. In Live Mode, require plasma-apply-lookandfeel before creating snapshots
+        if not is_safe and not self.tool_binary:
+            return GlobalThemeApplyResult(
+                success=False,
+                message="KDE utility 'plasma-apply-lookandfeel' is not installed or accessible on this system.",
+                theme_id=theme.id,
+                diff_preview=diff_text,
+                is_dry_run=False,
+                affected_components=components,
+                unsupported_warnings=warnings,
+                dependencies=dependencies,
+            )
+
         # 4. Define apply and verify steps
         def apply_step() -> Tuple[bool, str]:
             try:
@@ -476,17 +489,28 @@ class GlobalThemeApplier:
             if not kdeglobals.is_file():
                 return False, "Configuration file kdeglobals missing after applying theme."
 
-            # Verify that look and feel package was written or color scheme updated
+            # Strictly verify LookAndFeelPackage matches the target theme
             try:
                 cfg = configparser.ConfigParser(interpolation=None)
                 cfg.optionxform = str
                 cfg.read(kdeglobals, encoding="utf-8")
-                if cfg.has_section("KDE") and cfg.has_option("KDE", "LookAndFeelPackage"):
-                    val = cfg.get("KDE", "LookAndFeelPackage", fallback="").strip()
-                    if val.lower() == theme.id.lower() or val.lower() == theme.name.lower():
-                        return True, f"Verified: LookAndFeelPackage is '{val}'"
-                # If LookAndFeelPackage is not explicitly set, verify ColorScheme or plasmarc
-                return True, "Verified configuration integrity."
+                if cfg.has_section("KDE"):
+                    val: Optional[str] = None
+                    for k, v in cfg.items("KDE"):
+                        if k.lower() == "lookandfeelpackage":
+                            val = v.strip()
+                            break
+                    if val is not None:
+                        if val.lower() == theme.id.lower() or val.lower() == theme.name.lower():
+                            return True, f"Verified: LookAndFeelPackage is '{val}'"
+                        return (
+                            False,
+                            f"Verification failed: kdeglobals LookAndFeelPackage is '{val}', expected '{theme.id}'.",
+                        )
+                return (
+                    False,
+                    "Verification failed: [KDE] LookAndFeelPackage option missing in kdeglobals.",
+                )
             except Exception as e:
                 return False, f"Verification failed parsing configuration: {e}"
 
@@ -538,7 +562,7 @@ class GlobalThemeApplier:
             return False, f"Failed to restore backup '{backup_id}': {tx_result.message}"
 
         # If previous theme ID is known, re-run tool to notify running apps
-        if target_theme_id and self.tool_binary:
+        if target_theme_id and self.tool_binary and Path(self.tool_binary).is_file():
             try:
                 self._execute_apply_command(target_theme_id)
             except Exception:

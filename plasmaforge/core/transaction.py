@@ -177,7 +177,10 @@ class TransactionalSafetyEngine:
             return TransactionResult(
                 success=True,
                 state=TransactionState.COMMITTED,
-                message=f"Safe Mode active: Simulated '{operation.title}'. Live desktop session was not modified.",
+                message=(
+                    f"Safe Mode active: Simulated '{operation.title}'. "
+                    f"Live desktop session was not modified (snapshot: {sim_meta.id})."
+                ),
                 operation_id=operation.id,
                 affected_files=operation.affected_files,
                 backup_id=sim_meta.id,
@@ -248,7 +251,10 @@ class TransactionalSafetyEngine:
                 return TransactionResult(
                     success=False,
                     state=TransactionState.ROLLED_BACK,
-                    message=f"Application failed ({apply_msg}). Automatic rollback restored previous configuration successfully.",
+                    message=(
+                        f"Application failed ({apply_msg}). "
+                        f"Automatic rollback restored previous configuration successfully (backup: {backup_meta.id})."
+                    ),
                     operation_id=operation.id,
                     affected_files=operation.affected_files,
                     backup_id=backup_meta.id,
@@ -259,7 +265,7 @@ class TransactionalSafetyEngine:
                 return TransactionResult(
                     success=False,
                     state=TransactionState.ROLLBACK_FAILED,
-                    message=f"CRITICAL: Application failed ({apply_msg}) AND rollback failed ({rb_msg}).",
+                    message=f"CRITICAL: Application failed ({apply_msg}) AND rollback failed ({rb_msg}). Backup ID: {backup_meta.id}.",
                     operation_id=operation.id,
                     affected_files=operation.affected_files,
                     backup_id=backup_meta.id,
@@ -282,7 +288,10 @@ class TransactionalSafetyEngine:
                     return TransactionResult(
                         success=False,
                         state=TransactionState.ROLLED_BACK,
-                        message=f"Post-apply verification failed ({verify_msg}). Changes were automatically rolled back.",
+                        message=(
+                            f"Post-apply verification failed ({verify_msg}). "
+                            f"Changes were automatically rolled back (backup: {backup_meta.id})."
+                        ),
                         operation_id=operation.id,
                         affected_files=operation.affected_files,
                         backup_id=backup_meta.id,
@@ -293,7 +302,7 @@ class TransactionalSafetyEngine:
                     return TransactionResult(
                         success=False,
                         state=TransactionState.ROLLBACK_FAILED,
-                        message=f"CRITICAL: Verification failed ({verify_msg}) AND rollback failed ({rb_msg}).",
+                        message=f"CRITICAL: Verification failed ({verify_msg}) AND rollback failed ({rb_msg}). Backup ID: {backup_meta.id}.",
                         operation_id=operation.id,
                         affected_files=operation.affected_files,
                         backup_id=backup_meta.id,
@@ -306,7 +315,7 @@ class TransactionalSafetyEngine:
         return TransactionResult(
             success=True,
             state=TransactionState.COMMITTED,
-            message=f"Successfully applied and verified '{operation.title}'.",
+            message=f"Successfully applied and verified '{operation.title}' (backup: {backup_meta.id}).",
             operation_id=operation.id,
             affected_files=operation.affected_files,
             backup_id=backup_meta.id,

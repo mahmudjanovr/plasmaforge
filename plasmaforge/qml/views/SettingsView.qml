@@ -294,11 +294,36 @@ Item {
                     Text { text: "Distribution:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
                     Text { text: SystemCtrl.distribution; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textPrimary }
 
-                    Text { text: "Plasma Version:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
-                    Text { text: SystemCtrl.plasmaVersion + " (KDE 6)"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textPrimary }
+                    Text { text: "Plasma / Frameworks:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
+                    Text { text: "Plasma " + SystemCtrl.plasmaVersion + " • KF6 " + SystemCtrl.frameworksVersion + " • Qt " + SystemCtrl.qtVersion; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textPrimary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
 
                     Text { text: "Session Protocol:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
-                    Text { text: SystemCtrl.sessionType; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.accentLight }
+                    Text { text: SystemCtrl.sessionType + " (" + SystemCtrl.desktopEnvironment + ")"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.accentLight }
+
+                    Text { text: "PlasmaShell D-Bus:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
+                    Text {
+                        text: SystemCtrl.plasmashellDbusReady
+                            ? "Connected (Live D-Bus scripting ready)"
+                            : (SystemCtrl.dbusAvailable ? "Session bus present, org.kde.plasmashell unreachable" : "Unavailable (Safe Mode / config-only)")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSm
+                        color: SystemCtrl.plasmashellDbusReady ? Theme.success : Theme.warning
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    Text { text: "KDE Config Root:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
+                    Text { text: SystemCtrl.configRoot; font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm; color: Theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+
+                    Text { text: "Missing KDE Utilities:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
+                    Text {
+                        text: SystemCtrl.missingTools.length === 0 ? "None (All KDE 6 utilities present)" : SystemCtrl.missingTools.join(", ")
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fontSizeSm
+                        color: SystemCtrl.missingTools.length === 0 ? Theme.success : Theme.warning
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
 
                     Text { text: "Kernel Release:"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSm; color: Theme.textMuted }
                     Text { text: SystemCtrl.kernelVersion; font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm; color: Theme.textSecondary }

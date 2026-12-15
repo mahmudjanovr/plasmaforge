@@ -71,6 +71,26 @@ class SystemController(QObject):
     def safeModeActive(self) -> bool:
         return self._info.safe_mode_active
 
+    @Property(str, notify=systemInfoChanged)
+    def frameworksVersion(self) -> str:
+        return self._info.frameworks_version
+
+    @Property(bool, notify=systemInfoChanged)
+    def dbusAvailable(self) -> bool:
+        return self._info.dbus_available
+
+    @Property(bool, notify=systemInfoChanged)
+    def plasmashellDbusReady(self) -> bool:
+        return self._info.plasmashell_dbus_ready
+
+    @Property(str, notify=systemInfoChanged)
+    def configRoot(self) -> str:
+        return self._info.config_root
+
+    @Property("QVariantList", notify=systemInfoChanged)
+    def missingTools(self) -> list[str]:
+        return self._info.missing_tools()
+
     @Property("QVariantMap", notify=systemInfoChanged)
     def toolsAvailable(self) -> Dict[str, Any]:
         return self._info.tools_available

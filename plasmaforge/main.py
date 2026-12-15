@@ -178,6 +178,15 @@ def create_application(argv: list[str] | None = None) -> tuple[QGuiApplication, 
 
 def main() -> int:
     """CLI launcher for PlasmaForge."""
+    import logging
+    import os
+
+    log_level_name = os.environ.get("PLASMAFORGE_LOG_LEVEL", "WARNING").upper()
+    logging.basicConfig(
+        level=getattr(logging, log_level_name, logging.WARNING),
+        format="%(levelname)s [%(name)s] %(message)s",
+    )
+
     parser = argparse.ArgumentParser(
         prog="plasmaforge",
         description="PlasmaForge - Native Linux desktop customization studio for KDE Plasma 6",
@@ -188,6 +197,11 @@ def main() -> int:
         version=f"{__app_name__} {__version__}",
     )
     parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Print read-only KDE Plasma 6 environment diagnostics and exit without modifying settings",
+    )
+    parser.add_argument(
         "--offscreen",
         action="store_true",
         help="Run Qt in offscreen mode (for testing / headless validation)",
@@ -196,10 +210,16 @@ def main() -> int:
         "--safe-mode",
         action="store_true",
         default=True,
-        help="Enforce Phase 1 read-only safety mode (enabled by default)",
+        help="Enforce read-only Safe Mode by default",
     )
 
     args, unknown = parser.parse_known_args()
+
+    if args.diagnostics:
+        from plasmaforge.core.system_info import format_diagnostics_report
+
+        print(format_diagnostics_report())
+        return 0
 
     argv = [sys.argv[0]] + unknown
     if args.offscreen:

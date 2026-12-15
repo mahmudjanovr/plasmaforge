@@ -256,7 +256,9 @@ class DesktopEnvironmentDetector:
                 pass
 
         if not displays:
-            session = os.environ.get("XDG_SESSION_TYPE", "wayland")
+            from plasmaforge.core.system_info import detect_session_type
+
+            session = detect_session_type()
             displays.append(
                 DisplayOutputInfo(
                     name=f"Primary ({session.capitalize()})",
@@ -302,8 +304,10 @@ class DesktopEnvironmentDetector:
                 "size_bytes": path.stat().st_size if path.is_file() else 0,
             }
 
+        from plasmaforge.core.system_info import detect_session_type
+
         plasma_ver = detect_plasma_version()
-        session_type = os.environ.get("XDG_SESSION_TYPE", "wayland")
+        session_type = detect_session_type()
         distro = detect_distribution()
         displays = self.detect_displays()
 

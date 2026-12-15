@@ -55,3 +55,12 @@ def test_corrupted_config_fallback(tmp_path: Path) -> None:
     fallback = get_config(cfg_file)
     assert fallback.safe_mode is True
     assert fallback.theme_mode == "dark"
+
+
+def test_save_config_atomic_leaves_no_temp_file(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.json"
+    save_config(AppConfig(safe_mode=True, theme_mode="dark"), cfg_file)
+    assert cfg_file.is_file()
+    leftovers = [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+

@@ -94,9 +94,13 @@ def get_config(config_file: Path | None = None) -> AppConfig:
 
 
 def save_config(config: AppConfig, config_file: Path | None = None) -> Path:
-    """Persist configuration to disk."""
+    """Persist configuration to disk atomically."""
     target_file = config_file or (get_default_config_dir() / "config.json")
     target_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(target_file, "w", encoding="utf-8") as f:
+    tmp_file = target_file.with_name(f".{target_file.name}.tmp")
+    with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(config.to_dict(), f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_file, target_file)
     return target_file

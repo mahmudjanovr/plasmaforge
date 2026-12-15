@@ -41,5 +41,35 @@ def test_get_system_info() -> None:
     assert isinstance(info.tools_available, dict)
     assert "plasmashell" in info.tools_available
     assert "plasma-apply-colorscheme" in info.tools_available
+    assert "plasma-apply-lookandfeel" in info.tools_available
     assert info.qt_version != ""
     assert isinstance(info.to_dict(), dict)
+
+
+def test_detect_session_type_respects_environment(monkeypatch) -> None:
+    from plasmaforge.core.system_info import detect_session_type
+
+    monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    assert detect_session_type() == "tty"
+
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    assert detect_session_type() == "wayland"
+
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    assert detect_session_type() == "x11"
+
+
+def test_format_diagnostics_report_contains_all_required_sections() -> None:
+    from plasmaforge.core.system_info import format_diagnostics_report
+
+    report = format_diagnostics_report()
+    assert "KDE Plasma Version" in report
+    assert "KDE Frameworks Version" in report
+    assert "Qt Version" in report
+    assert "plasma-apply-colorscheme" in report
+    assert "plasma-apply-lookandfeel" in report
+    assert "PlasmaShell D-Bus" in report
+    assert "KDE Configuration Directory" in report
+

@@ -398,7 +398,7 @@ Item {
                 }
 
                 Repeater {
-                    model: ["plasmashell", "kwriteconfig6", "kreadconfig6", "qdbus6"]
+                    model: ["plasmashell", "plasma-apply-colorscheme", "plasma-apply-lookandfeel", "kwriteconfig6", "kreadconfig6", "qdbus6"]
                     delegate: RowLayout {
                         spacing: 6
                         Rectangle {

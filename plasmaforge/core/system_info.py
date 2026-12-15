@@ -8,9 +8,18 @@ import platform
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
+
+KDE_CONFIG_FILENAMES = (
+    "kdeglobals",
+    "plasmarc",
+    "plasma-org.kde.plasma.desktop-appletsrc",
+    "kwinrc",
+    "kglobalshortcutsrc",
+    "kcminputrc",
+)
 
 
 @dataclass
@@ -30,10 +39,20 @@ class SystemInfo:
     tools_available: Dict[str, bool]
     is_plasma_6: bool
     safe_mode_active: bool
+    frameworks_version: str = "Unknown"
+    dbus_available: bool = False
+    plasmashell_dbus_ready: bool = False
+    config_root: str = ""
+    config_files_present: Dict[str, bool] = field(default_factory=dict)
+
+    def missing_tools(self) -> List[str]:
+        """Return names of KDE utilities currently unavailable on this host."""
+        return [name for name, ok in self.tools_available.items() if not ok]
 
     def to_dict(self) -> Dict[str, object]:
         return {
             "plasma_version": self.plasma_version,
+            "frameworks_version": self.frameworks_version,
             "qt_version": self.qt_version,
             "session_type": self.session_type,
             "desktop_environment": self.desktop_environment,
@@ -44,8 +63,13 @@ class SystemInfo:
             "active_font": self.active_font,
             "active_fixed_font": self.active_fixed_font,
             "tools_available": self.tools_available,
+            "missing_tools": self.missing_tools(),
             "is_plasma_6": self.is_plasma_6,
             "safe_mode_active": self.safe_mode_active,
+            "dbus_available": self.dbus_available,
+            "plasmashell_dbus_ready": self.plasmashell_dbus_ready,
+            "config_root": self.config_root,
+            "config_files_present": self.config_files_present,
         }
 
 
@@ -60,7 +84,7 @@ def detect_plasma_version() -> str:
                 stderr=subprocess.DEVNULL,
                 timeout=2.0,
             ).strip()
-            # Typically returns "plasmashell 6.8.1"
+            # Typically returns "plasmashell 6.2.5"
             match = re.search(r"(\d+\.\d+(?:\.\d+)?)", output)
             if match:
                 return match.group(1)
@@ -68,6 +92,69 @@ def detect_plasma_version() -> str:
             pass
 
     return "Unknown"
+
+
+def detect_frameworks_version() -> str:
+    """Safely detect KDE Frameworks 6 version without modifying system state."""
+    for binary, args in (
+        ("kf6-config", ["--version"]),
+        ("kreadconfig6", ["--version"]),
+        ("kwriteconfig6", ["--version"]),
+    ):
+        bin_path = shutil.which(binary)
+        if not bin_path:
+            continue
+        try:
+            output = subprocess.check_output(
+                [bin_path, *args],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            ).strip()
+            # kf6-config outputs "KDE Frameworks: 6.x.y", kreadconfig6 outputs "kreadconfig6 6.x.y"
+            kf_match = re.search(r"KDE Frameworks:\s*(\d+\.\d+(?:\.\d+)?)", output)
+            if kf_match:
+                return kf_match.group(1)
+            generic = re.search(r"(\d+\.\d+(?:\.\d+)?)", output)
+            if generic:
+                return generic.group(1)
+        except Exception:
+            continue
+
+    return "Unknown"
+
+
+def detect_session_type() -> str:
+    """Detect display session protocol ('wayland', 'x11', or 'tty') honestly from environment."""
+    xdg_session = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
+    if xdg_session in {"wayland", "x11", "tty"}:
+        return xdg_session
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "tty"
+
+
+def detect_dbus_status() -> tuple[bool, bool]:
+    """Check whether a D-Bus session bus exists and org.kde.plasmashell responds (read-only)."""
+    dbus_addr = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip())
+    qdbus_bin = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus_bin:
+        return dbus_addr, False
+
+    try:
+        res = subprocess.run(
+            [qdbus_bin, "org.kde.plasmashell", "/PlasmaShell"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if res.returncode == 0:
+            return True, True
+        return dbus_addr, False
+    except Exception:
+        return dbus_addr, False
 
 
 def detect_distribution() -> str:
@@ -91,7 +178,9 @@ def detect_distribution() -> str:
 
 def read_kdeglobals_info(kdeglobals_path: Optional[Path] = None) -> tuple[str, str, str]:
     """Extract LookAndFeelPackage, font, and fixed font from kdeglobals without modifying it."""
-    path = kdeglobals_path or (Path.home() / ".config" / "kdeglobals")
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    default_root = Path(xdg_config) if xdg_config else (Path.home() / ".config")
+    path = kdeglobals_path or (default_root / "kdeglobals")
     look_and_feel = "Breeze Dark (Default)"
     font = "System Default"
     fixed_font = "System Monospace"
@@ -121,7 +210,7 @@ def read_kdeglobals_info(kdeglobals_path: Optional[Path] = None) -> tuple[str, s
 
 
 def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
-    """Gather all environment and KDE Plasma 6 details."""
+    """Gather all environment and KDE Plasma 6 details read-only."""
     try:
         from PySide6.QtCore import qVersion
         qt_ver = qVersion()
@@ -129,26 +218,42 @@ def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
         qt_ver = "6.x"
 
     plasma_ver = detect_plasma_version()
-    is_plasma_6 = plasma_ver.startswith("6.") or plasma_ver == "Unknown"
+    frameworks_ver = detect_frameworks_version()
+    is_plasma_6 = plasma_ver.startswith("6.")
 
-    session_type = os.environ.get("XDG_SESSION_TYPE", "wayland")
-    desktop_env = os.environ.get("XDG_CURRENT_DESKTOP", "KDE")
+    session_type = detect_session_type()
+    desktop_env = os.environ.get("XDG_CURRENT_DESKTOP", "").strip() or "Unknown"
     distro = detect_distribution()
     kernel_ver = platform.release()
     arch = platform.machine()
+
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    config_root = (
+        kdeglobals_path.parent
+        if kdeglobals_path is not None
+        else (Path(xdg_config) if xdg_config else (Path.home() / ".config"))
+    )
 
     look_and_feel, font, fixed_font = read_kdeglobals_info(kdeglobals_path)
 
     tools = {
         "plasmashell": bool(shutil.which("plasmashell")),
         "plasma-apply-colorscheme": bool(shutil.which("plasma-apply-colorscheme")),
+        "plasma-apply-lookandfeel": bool(shutil.which("plasma-apply-lookandfeel")),
         "kwriteconfig6": bool(shutil.which("kwriteconfig6")),
         "kreadconfig6": bool(shutil.which("kreadconfig6")),
         "qdbus6": bool(shutil.which("qdbus6")),
+        "kf6-config": bool(shutil.which("kf6-config")),
+    }
+
+    dbus_available, plasmashell_dbus_ready = detect_dbus_status()
+    config_files_present = {
+        fname: (config_root / fname).is_file() for fname in KDE_CONFIG_FILENAMES
     }
 
     return SystemInfo(
         plasma_version=plasma_ver,
+        frameworks_version=frameworks_ver,
         qt_version=qt_ver,
         session_type=session_type,
         desktop_environment=desktop_env,
@@ -161,4 +266,51 @@ def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
         tools_available=tools,
         is_plasma_6=is_plasma_6,
         safe_mode_active=True,
+        dbus_available=dbus_available,
+        plasmashell_dbus_ready=plasmashell_dbus_ready,
+        config_root=str(config_root),
+        config_files_present=config_files_present,
     )
+
+
+def format_diagnostics_report(info: Optional[SystemInfo] = None) -> str:
+    """Format a human-readable, non-destructive KDE Plasma 6 preflight diagnostics report."""
+    s = info or get_system_info()
+    lines = [
+        "PlasmaForge — Read-Only KDE Plasma 6 Environment Diagnostics",
+        "============================================================",
+        f"Distribution           : {s.distribution}",
+        f"Kernel / Arch          : {s.kernel_version} ({s.architecture})",
+        f"Desktop Environment    : {s.desktop_environment}",
+        f"Session Protocol       : {s.session_type}",
+        f"KDE Plasma Version     : {s.plasma_version} (Plasma 6 detected: {'yes' if s.is_plasma_6 else 'no'})",
+        f"KDE Frameworks Version : {s.frameworks_version}",
+        f"Qt Version (PySide6)   : {s.qt_version}",
+        f"Active Look & Feel     : {s.active_look_and_feel}",
+        f"D-Bus Session Bus      : {'available' if s.dbus_available else 'unavailable'}",
+        f"PlasmaShell D-Bus      : {'ready' if s.plasmashell_dbus_ready else 'unavailable'}",
+        "",
+        "KDE Plasma 6 Utilities:",
+    ]
+    for tool_name, available in s.tools_available.items():
+        status = "INSTALLED" if available else "MISSING"
+        lines.append(f"  - {tool_name:<26} : {status}")
+
+    lines.append("")
+    lines.append(f"KDE Configuration Directory: {s.config_root}")
+    for fname, present in s.config_files_present.items():
+        status = "present" if present else "not found"
+        lines.append(f"  - {fname:<42} : {status}")
+
+    missing = s.missing_tools()
+    lines.append("")
+    if not missing and s.is_plasma_6 and s.session_type == "wayland" and s.plasmashell_dbus_ready:
+        lines.append("Readiness: READY for Live Mode KDE Plasma 6 Wayland validation.")
+    else:
+        lines.append("Readiness: SAFE MODE ONLY on this host (live KDE Plasma 6 Wayland prerequisites incomplete).")
+        if missing:
+            lines.append(f"  Missing utilities: {', '.join(missing)}")
+        if not s.plasmashell_dbus_ready:
+            lines.append("  PlasmaShell D-Bus interface is not reachable from this environment.")
+
+    return "\n".join(lines)
