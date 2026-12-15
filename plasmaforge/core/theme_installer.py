@@ -379,7 +379,34 @@ class ThemeInstaller:
         else:
             raise ThemeInstallationError(f"Unsupported or corrupted archive format: '{archive_path.name}'.")
 
+        self._sanitize_extracted_permissions(extraction_root)
         return extraction_root
+
+    def _sanitize_extracted_permissions(self, root: Path) -> None:
+        """Normalize extracted directory and file modes safely (strip setuid/setgid, ensure user r/w/x)."""
+        for dirpath, dirnames, filenames in os.walk(root):
+            dp = Path(dirpath)
+            try:
+                os.chmod(dp, 0o755)
+            except OSError:
+                pass
+            for dname in dirnames:
+                sub = dp / dname
+                if not sub.is_symlink():
+                    try:
+                        os.chmod(sub, 0o755)
+                    except OSError:
+                        pass
+            for fname in filenames:
+                fpath = dp / fname
+                if not fpath.is_symlink():
+                    try:
+                        st_mode = fpath.stat().st_mode & 0o777
+                        # Ensure user read/write and strip setuid/setgid/sticky
+                        safe_mode = (st_mode | 0o644) & 0o755
+                        os.chmod(fpath, safe_mode)
+                    except OSError:
+                        pass
 
     def locate_package_root(self, extraction_root: Path) -> Path:
         """Find the root directory of the Look and Feel package within extracted files."""
@@ -459,7 +486,7 @@ class ThemeInstaller:
         expected_id: str = "",
         force_overwrite: bool = True,
     ) -> Tuple[bool, str, Optional[InstalledThemeInfo]]:
-        """Validate archive and install Look and Feel package into user directory."""
+        """Validate archive and atomically install Look and Feel package with automatic rollback."""
         with tempfile.TemporaryDirectory(prefix="plasmaforge_extract_") as extract_temp:
             ext_path = Path(extract_temp)
             try:
@@ -480,26 +507,63 @@ class ThemeInstaller:
                 return False, f"Unacceptable theme package ID: '{target_id}'", None
 
             target_dir = self.user_install_dir / target_id
+            if target_dir.exists() and not force_overwrite:
+                return False, f"Theme '{target_id}' is already installed.", None
 
-            # Safe atomic copy to destination
+            # Atomic staging + rollback-protected swap
+            self.user_install_dir.mkdir(parents=True, exist_ok=True)
+            nonce = hashlib.md5(f"{target_id}_{os.getpid()}_{id(self)}".encode("utf-8")).hexdigest()[:8]
+            staging_dir = self.user_install_dir / f".staging_{target_id}_{nonce}"
+            backup_dir = self.user_install_dir / f".backup_{target_id}_{nonce}"
+            had_existing = False
+
             try:
-                self.user_install_dir.mkdir(parents=True, exist_ok=True)
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir)
+                shutil.copytree(pkg_dir, staging_dir)
+
+                # Pre-swap verification on staged directory
+                staged_meta = self.inspector.inspect_package_directory(staging_dir, is_user=True)
+                if not staged_meta:
+                    raise ThemeInstallationError("Staged package failed pre-swap verification.")
+
+                # Back up existing installation before replacing
                 if target_dir.exists():
-                    if not force_overwrite:
-                        return False, f"Theme '{target_id}' is already installed.", None
-                    # Clean previous installation of this specific package
-                    shutil.rmtree(target_dir)
+                    if backup_dir.exists():
+                        shutil.rmtree(backup_dir)
+                    target_dir.rename(backup_dir)
+                    had_existing = True
 
-                shutil.copytree(pkg_dir, target_dir)
+                # Atomic swap into final target
+                staging_dir.rename(target_dir)
+
+                # Post-install verification on final target
+                meta = self.inspector.inspect_package_directory(target_dir, is_user=True)
+                if not meta:
+                    raise ThemeInstallationError(
+                        f"Installed package verification failed at '{target_dir}'."
+                    )
+
+                # Clean up backup on verified success
+                if had_existing and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+
+                return True, f"Successfully installed Global Theme '{meta.name}' ({meta.id}).", meta
+
             except Exception as e:
-                return False, f"Filesystem error installing theme to '{target_dir}': {e}", None
-
-            # Verify installed package
-            meta = self.inspector.inspect_package_directory(target_dir, is_user=True)
-            if not meta:
-                return False, f"Installed package verification failed at '{target_dir}'.", None
-
-            return True, f"Successfully installed Global Theme '{meta.name}' ({meta.id}).", meta
+                # Roll back any partial installation and restore previous version if present
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                if target_dir.exists():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                rolled_back_note = ""
+                if had_existing and backup_dir.exists():
+                    try:
+                        backup_dir.rename(target_dir)
+                        rolled_back_note = " Previous theme installation was automatically restored."
+                    except Exception:
+                        rolled_back_note = " Warning: rollback of previous theme installation failed."
+                return False, f"Installation failed: {e}.{rolled_back_note}", None
 
     def download_and_install(
         self,

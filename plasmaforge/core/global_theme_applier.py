@@ -22,10 +22,14 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from plasmaforge.core.backup_manager import BackupManager
-from plasmaforge.core.theme_installer import InstalledThemeInfo, ThemePackageInspector
+from plasmaforge.core.theme_installer import (
+    InstalledThemeInfo,
+    ThemeInstallationError,
+    ThemePackageInspector,
+)
 from plasmaforge.core.transaction import (
     ApplyOperation,
     TransactionalSafetyEngine,

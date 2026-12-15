@@ -286,3 +286,92 @@ def test_download_cancellation(tmp_path: Path) -> None:
             )
         assert "cancelled" in str(exc_info.value).lower()
         assert not dl_file.exists()
+
+
+def test_atomic_reinstall_rollback_on_verification_failure(tmp_path: Path) -> None:
+    """Verify that if a reinstall fails post-install verification, the previous theme is restored intact."""
+    user_install_dir = tmp_path / "user_laf"
+    existing_dir = user_install_dir / "org.plasmaforge.rollback"
+    existing_dir.mkdir(parents=True)
+    (existing_dir / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.plasmaforge.rollback", "Name": "Original v1", "Version": "1.0"}})
+    )
+    (existing_dir / "sentinel.txt").write_text("original_v1_content")
+
+    archive = tmp_path / "upgrade_v2.tar.gz"
+    _create_valid_theme_tar(archive, pkg_id="org.plasmaforge.rollback", name="Upgrade v2")
+
+    installer = ThemeInstaller(user_install_dir=user_install_dir)
+
+    from unittest.mock import patch
+
+    real_inspect = installer.inspector.inspect_package_directory
+    call_count = {"n": 0}
+
+    def fail_on_final_verify(pkg_path: Path, is_user: bool = True):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return real_inspect(pkg_path, is_user=is_user)
+        # Simulate post-swap verification failure on final target
+        return None
+
+    with patch.object(installer.inspector, "inspect_package_directory", side_effect=fail_on_final_verify):
+        ok, msg, info = installer.install_from_archive(archive, force_overwrite=True)
+
+    assert ok is False
+    assert info is None
+    assert "automatically restored" in msg.lower()
+    # Previous v1 installation must be completely intact
+    assert (existing_dir / "sentinel.txt").is_file()
+    assert (existing_dir / "sentinel.txt").read_text() == "original_v1_content"
+    # No leftover staging or backup hidden dirs
+    leftovers = [p for p in user_install_dir.iterdir() if p.name.startswith(".")]
+    assert leftovers == []
+
+
+def test_fresh_install_failure_leaves_no_partial_directory(tmp_path: Path) -> None:
+    """Verify that a failed fresh install cleans up staging and target directories."""
+    user_install_dir = tmp_path / "user_laf"
+    archive = tmp_path / "fresh.tar.gz"
+    _create_valid_theme_tar(archive, pkg_id="org.plasmaforge.fresh", name="Fresh Theme")
+
+    installer = ThemeInstaller(user_install_dir=user_install_dir)
+    from unittest.mock import patch
+
+    with patch.object(installer.inspector, "inspect_package_directory", return_value=None):
+        ok, msg, info = installer.install_from_archive(archive)
+
+    assert ok is False
+    assert info is None
+    assert not (user_install_dir / "org.plasmaforge.fresh").exists()
+    leftovers = [p for p in user_install_dir.iterdir() if p.name.startswith(".")]
+    assert leftovers == []
+
+
+def test_permission_sanitization_strips_setuid_and_fixes_zero_modes(tmp_path: Path) -> None:
+    """Verify archive extraction strips setuid/setgid bits and fixes 0o000 modes."""
+    archive = tmp_path / "perms.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        d_info = tarfile.TarInfo(name="org.perm.test")
+        d_info.type = tarfile.DIRTYPE
+        d_info.mode = 0o000
+        tar.addfile(d_info)
+
+        meta_bytes = json.dumps({
+            "KPlugin": {"Id": "org.perm.test", "Name": "Perm Test", "Version": "1.0"}
+        }).encode("utf-8")
+        f_info = tarfile.TarInfo(name="org.perm.test/metadata.json")
+        f_info.size = len(meta_bytes)
+        f_info.mode = 0o4755  # setuid bit set
+        tar.addfile(f_info, io.BytesIO(meta_bytes))
+
+    extract_dest = tmp_path / "extracted"
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer.safe_extract_archive(archive, extract_dest)
+
+    dir_mode = (extract_dest / "org.perm.test").stat().st_mode & 0o7777
+    file_mode = (extract_dest / "org.perm.test" / "metadata.json").stat().st_mode & 0o7777
+    assert dir_mode == 0o755
+    assert (file_mode & 0o7000) == 0  # setuid/setgid/sticky stripped
+    assert (file_mode & 0o644) == 0o644
+
