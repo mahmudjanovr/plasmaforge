@@ -59,7 +59,11 @@ class KdeColorSchemeApplier:
         self.backup_manager = backup_manager or BackupManager()
         self.safe_mode = safe_mode
         self.source_config_dir = source_config_dir or (Path.home() / ".config")
-        self.tool_binary = tool_binary or shutil.which("plasma-apply-colorscheme")
+        self.tool_binary = (
+            tool_binary
+            if tool_binary is not None
+            else shutil.which("plasma-apply-colorscheme")
+        )
         import os
 
         xdg_data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
@@ -212,6 +216,10 @@ class KdeColorSchemeApplier:
         self, tool: str, scheme_id: str
     ) -> subprocess.CompletedProcess:
         """Execute the KDE tool with strict argument vectors without shell expansion."""
+        if not tool or not Path(tool).is_file():
+            raise FileNotFoundError(
+                "KDE utility 'plasma-apply-colorscheme' is not installed or accessible on this system."
+            )
         return subprocess.run(
             [tool, scheme_id],
             capture_output=True,
@@ -255,14 +263,15 @@ class KdeColorSchemeApplier:
                 is_dry_run=is_safe,
             )
 
-        # 3. Check KDE tool existence
-        tool = self.tool_binary
-        if not tool or not Path(tool).is_file():
+        # 3. In Live Mode, require the real KDE utility before creating backups or mutating
+        tool = self.tool_binary or ""
+        if not is_safe and not tool:
             return ApplyResult(
                 success=False,
                 message="KDE utility 'plasma-apply-colorscheme' is not installed or accessible on this system.",
                 scheme_id=scheme_id,
                 diff_preview=diff_text,
+                is_dry_run=False,
             )
 
         # Collect allowed names for post-apply verification
@@ -284,6 +293,8 @@ class KdeColorSchemeApplier:
         def apply_step() -> tuple[bool, str]:
             try:
                 proc = self._execute_apply_command(tool, scheme_id)
+            except FileNotFoundError as e:
+                return False, str(e)
             except subprocess.TimeoutExpired:
                 return False, "KDE tool execution timed out after 8 seconds."
             except Exception as e:
@@ -366,7 +377,7 @@ class KdeColorSchemeApplier:
             return False, f"Failed to restore backup '{backup_id}': {tx_result.message}"
 
         # If target scheme ID is known and tool is available, re-run tool to notify running apps
-        if target_scheme_id and self.tool_binary:
+        if target_scheme_id and self.tool_binary and Path(self.tool_binary).is_file():
             valid, _, _ = self.validate_scheme(target_scheme_id)
             if valid:
                 try:

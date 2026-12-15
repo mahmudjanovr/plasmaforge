@@ -72,9 +72,36 @@ def test_settings_controller(qapp: QGuiApplication) -> None:
     ctrl.setEnableAnimations(initial_anim)
 
 
-def test_theme_controller_workflow(qapp: QGuiApplication) -> None:
-    ctrl = ThemeController()
-    assert len(ctrl.colorSchemes) >= 1
+def test_theme_controller_workflow(
+    qapp: QGuiApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg_data = tmp_path / "share"
+    schemes_dir = xdg_data / "color-schemes"
+    schemes_dir.mkdir(parents=True)
+    (schemes_dir / "BreezeDark.colors").write_text(
+        "[General]\nName=Breeze Dark\n\n[Colors:Window]\nBackgroundNormal=32,35,38\n",
+        encoding="utf-8",
+    )
+    (schemes_dir / "NordicTest.colors").write_text(
+        "[General]\nName=Nordic Test\n\n[Colors:Window]\nBackgroundNormal=46,52,64\n",
+        encoding="utf-8",
+    )
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "kdeglobals").write_text(
+        "[General]\nColorScheme=BreezeDark\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+
+    ctrl = ThemeController(storage_dir=tmp_path / "presets")
+    ctrl._applier.source_config_dir = cfg_dir
+    ctrl._applier.backup_manager = BackupManager(
+        backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir
+    )
+    ctrl._applier.safety_engine.backup_manager = ctrl._applier.backup_manager
+    ctrl._applier.safety_engine.source_config_dir = cfg_dir
+
+    assert len(ctrl.colorSchemes) >= 2
     assert ctrl.activeSchemeId != ""
 
     # Test scheme selection: choose a non-active scheme if available
@@ -92,7 +119,7 @@ def test_theme_controller_workflow(qapp: QGuiApplication) -> None:
     # Request diff preview
     diff_captured = []
     ctrl.diffPreviewReady.connect(lambda d: diff_captured.append(d))
-    ctrl.requestDiffPreview(0)
+    ctrl.requestDiffPreview(target_idx)
     assert len(diff_captured) == 1
     assert len(ctrl.currentDiffPreview) > 0
 

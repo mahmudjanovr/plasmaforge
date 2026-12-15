@@ -223,3 +223,82 @@ def test_detect_active_color_scheme():
     active = detect_active_color_scheme()
     assert isinstance(active, str)
     assert len(active) > 0
+
+
+def test_safe_mode_dry_run_works_without_kde_binary(mock_env):
+    """Safe Mode must simulate cleanly even when plasma-apply-colorscheme is absent."""
+    applier = mock_env["applier"]
+    applier.safe_mode = True
+    applier.tool_binary = ""
+    kdeglobals = mock_env["kdeglobals"]
+    original_text = kdeglobals.read_text(encoding="utf-8")
+
+    with patch("subprocess.run") as mock_run:
+        result = applier.apply_scheme("TestNordic")
+
+    mock_run.assert_not_called()
+    assert result.success is True
+    assert result.is_dry_run is True
+    assert result.backup_id != ""
+    assert "Safe Mode active" in result.message
+    assert "not modified" in result.message
+    assert "Unified Diff Preview" in result.diff_preview
+    assert kdeglobals.read_text(encoding="utf-8") == original_text
+
+
+def test_live_mode_rejects_missing_kde_binary(mock_env):
+    """Live Mode must fail cleanly when plasma-apply-colorscheme is not installed."""
+    applier = mock_env["applier"]
+    applier.safe_mode = False
+    applier.tool_binary = ""
+    kdeglobals = mock_env["kdeglobals"]
+    original_text = kdeglobals.read_text(encoding="utf-8")
+
+    with patch("subprocess.run") as mock_run:
+        result = applier.apply_scheme("TestNordic")
+
+    mock_run.assert_not_called()
+    assert result.success is False
+    assert result.is_dry_run is False
+    assert "plasma-apply-colorscheme" in result.message
+    assert "not installed" in result.message
+    assert kdeglobals.read_text(encoding="utf-8") == original_text
+
+
+def test_live_mode_rejects_nonexistent_tool_path(mock_env, tmp_path: Path):
+    """Live Mode must reject a configured tool_binary path that does not exist on disk."""
+    applier = mock_env["applier"]
+    applier.safe_mode = False
+    applier.tool_binary = str(tmp_path / "nonexistent-plasma-apply-colorscheme")
+    kdeglobals = mock_env["kdeglobals"]
+    original_text = kdeglobals.read_text(encoding="utf-8")
+
+    result = applier.apply_scheme("TestNordic")
+
+    assert result.success is False
+    assert result.is_dry_run is False
+    assert "plasma-apply-colorscheme" in result.message
+    assert kdeglobals.read_text(encoding="utf-8") == original_text
+
+
+def test_force_safe_mode_overrides_live_mode_without_binary(mock_env):
+    """force_safe_mode=True simulates without requiring KDE binary; force_safe_mode=False enforces it."""
+    applier = mock_env["applier"]
+    applier.safe_mode = False
+    applier.tool_binary = ""
+    kdeglobals = mock_env["kdeglobals"]
+    original_text = kdeglobals.read_text(encoding="utf-8")
+
+    sim_result = applier.apply_scheme("TestNordic", force_safe_mode=True)
+    assert sim_result.success is True
+    assert sim_result.is_dry_run is True
+    assert "not modified" in sim_result.message
+    assert kdeglobals.read_text(encoding="utf-8") == original_text
+
+    applier.safe_mode = True
+    live_result = applier.apply_scheme("TestNordic", force_safe_mode=False)
+    assert live_result.success is False
+    assert live_result.is_dry_run is False
+    assert "plasma-apply-colorscheme" in live_result.message
+    assert kdeglobals.read_text(encoding="utf-8") == original_text
+
