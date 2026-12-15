@@ -179,12 +179,15 @@ Item {
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
 
                 // Theme Mode Row
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceLg
+                    columns: settingsRoot.width > 640 ? 2 : 1
+                    columnSpacing: Theme.spaceLg
+                    rowSpacing: Theme.spaceSm
 
                     ColumnLayout {
-                        Layout.preferredWidth: 260
+                        Layout.preferredWidth: settingsRoot.width > 640 ? 240 : -1
+                        Layout.fillWidth: settingsRoot.width <= 640
                         spacing: 2
                         Text {
                             text: "Studio Appearance"
@@ -200,7 +203,8 @@ Item {
                         }
                     }
 
-                    RowLayout {
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: Theme.spaceSm
 
                         PFButton {
@@ -216,19 +220,20 @@ Item {
                             onClicked: SettingsCtrl.setThemeMode("system")
                         }
                     }
-
-                    Item { Layout.fillWidth: true }
                 }
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
 
                 // Animations Toggle Row
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceLg
+                    columns: settingsRoot.width > 640 ? 2 : 1
+                    columnSpacing: Theme.spaceLg
+                    rowSpacing: Theme.spaceSm
 
                     ColumnLayout {
-                        Layout.preferredWidth: 260
+                        Layout.preferredWidth: settingsRoot.width > 640 ? 240 : -1
+                        Layout.fillWidth: settingsRoot.width <= 640
                         spacing: 2
                         Text {
                             text: "UI Animations & Transitions"
@@ -241,17 +246,22 @@ Item {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeXs
                             color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
                     }
 
-                    PFButton {
-                        text: SettingsCtrl.enableAnimations ? "Enabled (Smooth)" : "Reduced Motion"
-                        variant: SettingsCtrl.enableAnimations ? "primary" : "outline"
-                        size: "sm"
-                        onClicked: SettingsCtrl.setEnableAnimations(!SettingsCtrl.enableAnimations)
-                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
 
-                    Item { Layout.fillWidth: true }
+                        PFButton {
+                            text: SettingsCtrl.enableAnimations ? "Enabled (Smooth)" : "Reduced Motion"
+                            variant: SettingsCtrl.enableAnimations ? "primary" : "outline"
+                            size: "sm"
+                            onClicked: SettingsCtrl.setEnableAnimations(!SettingsCtrl.enableAnimations)
+                        }
+                    }
                 }
             }
         }

@@ -17,6 +17,15 @@ Item {
 
     property bool showInstalledOnly: false
     property string localSearchFilter: ""
+    property bool showCompactDetail: false
+
+    function formatCount(n) {
+        var num = Number(n)
+        if (!num || isNaN(num)) return "0"
+        if (num >= 1000000) return (num / 1000000).toFixed(2) + "M"
+        if (num >= 1000) return (num / 1000).toFixed(1) + "K"
+        return String(Math.round(num))
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -33,21 +42,24 @@ Item {
             // Header & Search Toolbar
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: 64
+                implicitHeight: toolbarFlow.implicitHeight + (Theme.spaceMd * 2)
                 color: Theme.surface
                 border.color: Theme.borderSubtle
                 border.width: 1
 
-                RowLayout {
-                    anchors.fill: parent
+                Flow {
+                    id: toolbarFlow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: Theme.spaceLg
                     anchors.rightMargin: Theme.spaceLg
-                    spacing: Theme.spaceMd
+                    spacing: Theme.spaceSm
 
                     // Search Input Field
                     Rectangle {
-                        Layout.preferredWidth: Math.min(320, parent.width * 0.35)
-                        implicitHeight: 36
+                        width: Math.min(240, Math.max(150, toolbarFlow.width - 100))
+                        height: 30
                         color: Theme.inputBg
                         border.color: searchTextInput.activeFocus ? Theme.accent : Theme.border
                         border.width: 1
@@ -73,11 +85,12 @@ Item {
                                 color: Theme.textPrimary
                                 clip: true
                                 selectByMouse: true
+                                verticalAlignment: TextInput.AlignVCenter
                                 text: StoreCtrl.searchQuery
 
                                 Text {
                                     visible: !searchTextInput.text && !searchTextInput.activeFocus
-                                    text: "Search online global themes..."
+                                    text: "Search global themes..."
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSizeSm
                                     color: Theme.textMuted
@@ -113,43 +126,31 @@ Item {
                         onClicked: StoreCtrl.search(searchTextInput.text)
                     }
 
-                    Rectangle {
-                        width: 1
-                        height: 20
-                        color: Theme.borderSubtle
-                    }
-
                     // Sort selector buttons
-                    RowLayout {
-                        spacing: 2
-
-                        PFButton {
-                            text: "Popular"
-                            size: "sm"
-                            variant: StoreCtrl.sortMode === "down" ? "primary" : "subtle"
-                            onClicked: StoreCtrl.setSortMode("down")
-                        }
-
-                        PFButton {
-                            text: "Newest"
-                            size: "sm"
-                            variant: StoreCtrl.sortMode === "new" ? "primary" : "subtle"
-                            onClicked: StoreCtrl.setSortMode("new")
-                        }
-
-                        PFButton {
-                            text: "Rating"
-                            size: "sm"
-                            variant: StoreCtrl.sortMode === "high" ? "primary" : "subtle"
-                            onClicked: StoreCtrl.setSortMode("high")
-                        }
+                    PFButton {
+                        text: "Popular"
+                        size: "sm"
+                        variant: StoreCtrl.sortMode === "down" ? "primary" : "subtle"
+                        onClicked: StoreCtrl.setSortMode("down")
                     }
 
-                    Item { Layout.fillWidth: true }
+                    PFButton {
+                        text: "Newest"
+                        size: "sm"
+                        variant: StoreCtrl.sortMode === "new" ? "primary" : "subtle"
+                        onClicked: StoreCtrl.setSortMode("new")
+                    }
+
+                    PFButton {
+                        text: "Rating"
+                        size: "sm"
+                        variant: StoreCtrl.sortMode === "high" ? "primary" : "subtle"
+                        onClicked: StoreCtrl.setSortMode("high")
+                    }
 
                     // Installed Only Toggle
                     PFButton {
-                        text: storeRoot.showInstalledOnly ? "Showing Installed" : "All Themes"
+                        text: storeRoot.showInstalledOnly ? "Installed" : "All Themes"
                         iconText: storeRoot.showInstalledOnly ? "✓" : "📁"
                         variant: storeRoot.showInstalledOnly ? "outline" : "subtle"
                         size: "sm"
@@ -419,6 +420,9 @@ Item {
                                         StoreCtrl.requestApplyTheme(modelData.id)
                                     } else {
                                         StoreCtrl.selectTheme(index)
+                                        if (storeRoot.width < 760) {
+                                            storeRoot.showCompactDetail = true
+                                        }
                                     }
                                 }
 
@@ -539,7 +543,7 @@ Item {
 
                                         Text {
                                             visible: Boolean(modelData.downloads)
-                                            text: "⬇ " + modelData.downloads
+                                            text: "⬇ " + storeRoot.formatCount(modelData.downloads)
                                             font.family: Theme.fontMono
                                             font.pixelSize: Theme.fontSizeXs
                                             color: Theme.textMuted
@@ -585,7 +589,8 @@ Item {
         // ==========================================
         Rectangle {
             id: detailPane
-            Layout.preferredWidth: storeRoot.width < 960 ? 280 : 360
+            visible: storeRoot.width >= 760 || storeRoot.showCompactDetail
+            Layout.preferredWidth: storeRoot.width < 960 ? 270 : 340
             Layout.fillHeight: true
             color: Theme.surface
             border.color: Theme.borderSubtle
@@ -633,6 +638,13 @@ Item {
                                 text: "Installed"
                                 variant: "success"
                                 size: "xs"
+                            }
+                            PFButton {
+                                visible: storeRoot.width < 760
+                                text: "✕"
+                                variant: "ghost"
+                                size: "sm"
+                                onClicked: storeRoot.showCompactDetail = false
                             }
                         }
 
@@ -750,7 +762,7 @@ Item {
                             Text { text: StoreCtrl.selectedTheme.id || "N/A"; font.pixelSize: Theme.fontSizeXs; color: Theme.textPrimary; font.family: Theme.fontMono }
 
                             Text { text: "Downloads:"; font.pixelSize: Theme.fontSizeXs; color: Theme.textMuted }
-                            Text { text: StoreCtrl.selectedTheme.downloads ? StoreCtrl.selectedTheme.downloads.toLocaleString() : "N/A"; font.pixelSize: Theme.fontSizeXs; color: Theme.textPrimary }
+                            Text { text: StoreCtrl.selectedTheme.downloads ? storeRoot.formatCount(StoreCtrl.selectedTheme.downloads) : "N/A"; font.pixelSize: Theme.fontSizeXs; color: Theme.textPrimary }
 
                             Text { text: "User Rating:"; font.pixelSize: Theme.fontSizeXs; color: Theme.textMuted }
                             Text { text: StoreCtrl.selectedTheme.score ? StoreCtrl.selectedTheme.score + "%" : "N/A"; font.pixelSize: Theme.fontSizeXs; color: Theme.accentLight }

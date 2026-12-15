@@ -76,7 +76,7 @@ Item {
                             }
 
                             PFBadge {
-                                text: "Phase 1 Shell"
+                                text: "Plasma 6 Ready"
                                 variant: "accent"
                                 size: "xs"
                             }
@@ -87,6 +87,8 @@ Item {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeSm
                             color: Theme.textSecondary
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
 
@@ -183,10 +185,10 @@ Item {
             PFMetricCard {
                 Layout.fillWidth: true
                 label: "Safety Sandbox"
-                value: "Active & Enforced"
-                subvalue: "Zero direct writes to live configs"
-                badgeText: "Safe Mode"
-                badgeVariant: "success"
+                value: AppCtrl.safeMode ? "Active & Enforced" : "Live Desktop Mode"
+                subvalue: AppCtrl.safeMode ? "Zero direct writes to live configs" : "Pre-apply SHA256 backups enforced"
+                badgeText: AppCtrl.safeMode ? "Safe Mode" : "Live Mode"
+                badgeVariant: AppCtrl.safeMode ? "success" : "warning"
             }
 
             PFMetricCard {
@@ -207,13 +209,14 @@ Item {
 
         GridLayout {
             Layout.fillWidth: true
-            columns: overviewRoot.width > 700 ? 3 : 1
+            columns: overviewRoot.width > 700 ? 2 : 1
             columnSpacing: Theme.spaceLg
             rowSpacing: Theme.spaceLg
 
             PFCard {
                 Layout.fillWidth: true
-                implicitHeight: 130
+                Layout.preferredWidth: 1
+                implicitHeight: 120
                 hoverable: true
                 interactive: true
                 onClicked: AppCtrl.navigateTo("Theme Studio")
@@ -234,14 +237,14 @@ Item {
                             Layout.fillWidth: true
                         }
                         PFBadge {
-                            text: ThemeCtrl.colorSchemes.length + " Schemes"
+                            text: ThemeCtrl.colorSchemes.length + (ThemeCtrl.colorSchemes.length === 1 ? " Scheme" : " Schemes")
                             variant: "neutral"
                             size: "xs"
                         }
                     }
 
                     Text {
-                        text: "Inspect installed color schemes, plasma styles, and palette definitions safely."
+                        text: "Reactive theme editor, live preview, preset library, and KDE color scheme management."
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSm
                         color: Theme.textSecondary
@@ -253,7 +256,8 @@ Item {
 
             PFCard {
                 Layout.fillWidth: true
-                implicitHeight: 130
+                Layout.preferredWidth: 1
+                implicitHeight: 120
                 hoverable: true
                 interactive: true
                 onClicked: AppCtrl.navigateTo("Desktop Builder")
@@ -274,14 +278,14 @@ Item {
                             Layout.fillWidth: true
                         }
                         PFBadge {
-                            text: "Staging"
-                            variant: "warning"
+                            text: "Interactive"
+                            variant: "accent"
                             size: "xs"
                         }
                     }
 
                     Text {
-                        text: "Panel layouts, floating docks, and widget arrangement workbench preview."
+                        text: "Inspect live KDE panels, design layout blueprints, and place installed widgets safely."
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSm
                         color: Theme.textSecondary
@@ -293,7 +297,8 @@ Item {
 
             PFCard {
                 Layout.fillWidth: true
-                implicitHeight: 130
+                Layout.preferredWidth: 1
+                implicitHeight: 120
                 hoverable: true
                 interactive: true
                 onClicked: AppCtrl.navigateTo("Setup Gallery")
@@ -321,7 +326,48 @@ Item {
                     }
 
                     Text {
-                        text: "Curated native presets with dry-run changeset inspection and diff analysis."
+                        text: "Curated desktop profiles with JSON import/export and safe workbench staging."
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSm
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            PFCard {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: 120
+                hoverable: true
+                interactive: true
+                onClicked: AppCtrl.navigateTo("Global Themes")
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceSm
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "🌐 Global Themes"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeMd
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        PFBadge {
+                            text: "KDE Store"
+                            variant: "success"
+                            size: "xs"
+                        }
+                    }
+
+                    Text {
+                        text: "Browse the live KDE Store OCS catalog, validate archives, and install themes safely."
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSm
                         color: Theme.textSecondary
@@ -371,7 +417,7 @@ Item {
                 }
 
                 Text {
-                    text: "•   Arch Linux Kernel " + SystemCtrl.kernelVersion
+                    text: "•   Linux Kernel " + SystemCtrl.kernelVersion
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeXs
                     color: Theme.textMuted

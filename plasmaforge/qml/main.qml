@@ -43,7 +43,7 @@ ApplicationWindow {
         // ==========================================
         Rectangle {
             id: sidebar
-            Layout.preferredWidth: appWindow.width < 960 ? 200 : 236
+            Layout.preferredWidth: appWindow.width < 960 ? 212 : 236
             Layout.fillHeight: true
             color: Theme.surface
             border.color: Theme.borderSubtle
@@ -61,9 +61,9 @@ ApplicationWindow {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceLg
-                        anchors.rightMargin: Theme.spaceLg
-                        spacing: Theme.spaceMd
+                        anchors.leftMargin: appWindow.width < 960 ? Theme.spaceMd : Theme.spaceLg
+                        anchors.rightMargin: appWindow.width < 960 ? Theme.spaceMd : Theme.spaceLg
+                        spacing: appWindow.width < 960 ? Theme.spaceSm : Theme.spaceMd
 
                         // Brand geometric icon
                         Rectangle {
@@ -87,6 +87,7 @@ ApplicationWindow {
                             spacing: 1
 
                             RowLayout {
+                                Layout.fillWidth: true
                                 spacing: 6
                                 Text {
                                     text: "PlasmaForge"
@@ -94,6 +95,8 @@ ApplicationWindow {
                                     font.pixelSize: Theme.fontSizeMd
                                     font.weight: Font.Bold
                                     color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
                                 }
                                 PFBadge {
                                     text: "v" + AppCtrl.appVersion

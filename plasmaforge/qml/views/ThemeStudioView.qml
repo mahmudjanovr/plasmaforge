@@ -79,93 +79,93 @@ Item {
                 }
 
                 // Studio Navigation Tabs & Preset Status Bar
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceMd
+                    spacing: Theme.spaceSm
 
-                    // Tab Selector Pills
-                    RowLayout {
-                        spacing: 4
+                    Rectangle {
+                        height: 36
+                        width: tab1Row.implicitWidth + 24
+                        radius: Theme.radiusMd
+                        color: themeStudioRoot.activeTab === 0 ? Qt.rgba(0.08, 0.72, 0.65, 0.16) : (tab1Mouse.containsMouse ? Theme.cardHover : Theme.surface)
+                        border.color: themeStudioRoot.activeTab === 0 ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
 
-                        Rectangle {
-                            height: 36
-                            implicitWidth: tab1Row.implicitWidth + 24
-                            radius: Theme.radiusMd
-                            color: themeStudioRoot.activeTab === 0 ? Qt.rgba(0.08, 0.72, 0.65, 0.16) : (tab1Mouse.containsMouse ? Theme.cardHover : Theme.surface)
-                            border.color: themeStudioRoot.activeTab === 0 ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
-
-                            MouseArea {
-                                id: tab1Mouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: themeStudioRoot.activeTab = 0
-                            }
-
-                            RowLayout {
-                                id: tab1Row
-                                anchors.centerIn: parent
-                                spacing: 6
-
-                                Text {
-                                    text: "🎨"
-                                    font.pixelSize: 13
-                                }
-                                Text {
-                                    text: "Live Theme Editor"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeSm
-                                    font.weight: themeStudioRoot.activeTab === 0 ? Font.DemiBold : Font.Normal
-                                    color: themeStudioRoot.activeTab === 0 ? Theme.textPrimary : Theme.textSecondary
-                                }
-                            }
+                        MouseArea {
+                            id: tab1Mouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: themeStudioRoot.activeTab = 0
                         }
 
-                        Rectangle {
-                            height: 36
-                            implicitWidth: tab2Row.implicitWidth + 24
-                            radius: Theme.radiusMd
-                            color: themeStudioRoot.activeTab === 1 ? Qt.rgba(0.08, 0.72, 0.65, 0.16) : (tab2Mouse.containsMouse ? Theme.cardHover : Theme.surface)
-                            border.color: themeStudioRoot.activeTab === 1 ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
+                        RowLayout {
+                            id: tab1Row
+                            anchors.centerIn: parent
+                            spacing: 6
 
-                            MouseArea {
-                                id: tab2Mouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: themeStudioRoot.activeTab = 1
+                            Text {
+                                text: "🎨"
+                                font.pixelSize: 13
                             }
-
-                            RowLayout {
-                                id: tab2Row
-                                anchors.centerIn: parent
-                                spacing: 6
-
-                                Text {
-                                    text: "🖥"
-                                    font.pixelSize: 13
-                                }
-                                Text {
-                                    text: "KDE System Palettes (" + ThemeCtrl.colorSchemes.length + ")"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeSm
-                                    font.weight: themeStudioRoot.activeTab === 1 ? Font.DemiBold : Font.Normal
-                                    color: themeStudioRoot.activeTab === 1 ? Theme.textPrimary : Theme.textSecondary
-                                }
+                            Text {
+                                text: "Live Theme Editor"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSm
+                                font.weight: themeStudioRoot.activeTab === 0 ? Font.DemiBold : Font.Normal
+                                color: themeStudioRoot.activeTab === 0 ? Theme.textPrimary : Theme.textSecondary
                             }
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        height: 36
+                        width: tab2Row.implicitWidth + 24
+                        radius: Theme.radiusMd
+                        color: themeStudioRoot.activeTab === 1 ? Qt.rgba(0.08, 0.72, 0.65, 0.16) : (tab2Mouse.containsMouse ? Theme.cardHover : Theme.surface)
+                        border.color: themeStudioRoot.activeTab === 1 ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+
+                        MouseArea {
+                            id: tab2Mouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: themeStudioRoot.activeTab = 1
+                        }
+
+                        RowLayout {
+                            id: tab2Row
+                            anchors.centerIn: parent
+                            spacing: 6
+
+                            Text {
+                                text: "🖥"
+                                font.pixelSize: 13
+                            }
+                            Text {
+                                text: "KDE System Palettes (" + ThemeCtrl.colorSchemes.length + ")"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSm
+                                font.weight: themeStudioRoot.activeTab === 1 ? Font.DemiBold : Font.Normal
+                                color: themeStudioRoot.activeTab === 1 ? Theme.textPrimary : Theme.textSecondary
+                            }
+                        }
+                    }
 
                     // Draft status indicator in tab 0
-                    PFBadge {
+                    Item {
                         visible: themeStudioRoot.activeTab === 0
-                        text: ThemeCtrl.isDraftModified ? "Draft: Modified" : "Active: " + ThemeCtrl.currentPresetName
-                        variant: ThemeCtrl.isDraftModified ? "accent" : "neutral"
-                        size: "sm"
+                        width: draftStatusBadge.implicitWidth
+                        height: 36
+
+                        PFBadge {
+                            id: draftStatusBadge
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: ThemeCtrl.isDraftModified ? "Draft: Modified" : "Active: " + ThemeCtrl.currentPresetName
+                            variant: ThemeCtrl.isDraftModified ? "accent" : "neutral"
+                            size: "sm"
+                        }
                     }
                 }
 
@@ -322,14 +322,16 @@ Item {
                     // Main Editor & Live Preview 2-Column Responsive Layout
                     GridLayout {
                         Layout.fillWidth: true
-                        columns: themeStudioRoot.width > 780 ? 2 : 1
+                        columns: themeStudioRoot.width > 820 ? 2 : 1
                         columnSpacing: Theme.spaceLg
                         rowSpacing: Theme.spaceLg
 
                         // Left Column: Reactive Theme Controls
                         PFCard {
                             Layout.fillWidth: true
-                            Layout.preferredWidth: themeStudioRoot.width > 780 ? 460 : -1
+                            Layout.preferredWidth: themeStudioRoot.width > 820 ? 45 : -1
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignTop
                             implicitHeight: controlsCol.implicitHeight + (Theme.spaceLg * 2)
 
                             ColumnLayout {
@@ -813,6 +815,9 @@ Item {
                         // Right Column: INSTANT LIVE PREVIEW CANVAS
                         PFCard {
                             Layout.fillWidth: true
+                            Layout.preferredWidth: themeStudioRoot.width > 820 ? 55 : -1
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignTop
                             implicitHeight: previewContainerCol.implicitHeight + (Theme.spaceLg * 2)
 
                             ColumnLayout {
@@ -2105,16 +2110,19 @@ Item {
                         border.width: 1
 
                         ScrollView {
+                            id: confirmDiffScroll
                             anchors.fill: parent
                             anchors.margins: Theme.spaceMd
+                            contentWidth: availableWidth
                             clip: true
 
                             Text {
+                                width: confirmDiffScroll.availableWidth
                                 text: ThemeCtrl.currentDiffPreview
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fontSizeXs
                                 color: Theme.textSecondary
-                                wrapMode: Text.NoWrap
+                                wrapMode: Text.Wrap
                             }
                         }
                     }

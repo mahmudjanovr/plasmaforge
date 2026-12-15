@@ -84,6 +84,7 @@ Item {
                         font.pixelSize: Theme.fontSizeXs
                         color: Theme.textMuted
                         elide: Text.ElideRight
+                        Layout.fillWidth: true
                     }
                 }
 

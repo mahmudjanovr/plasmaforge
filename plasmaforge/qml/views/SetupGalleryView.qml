@@ -68,9 +68,9 @@ Item {
         }
 
         // Status & Safety Strip
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
-            spacing: Theme.spaceMd
+            spacing: Theme.spaceSm
 
             PFBadge {
                 text: AppCtrl.safeMode ? "Safe Mode: Stage & Draft Only" : "Live Mode"
@@ -90,15 +90,13 @@ Item {
                 size: "sm"
             }
 
-            Item { Layout.fillWidth: true }
-
             Text {
                 text: "Profiles stage color schemes in Theme Studio and layouts in Desktop Builder without unsafe direct mutation."
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeXs
                 color: Theme.textMuted
-                elide: Text.ElideRight
-                Layout.maximumWidth: 500
+                wrapMode: Text.WordWrap
+                width: Math.min(implicitWidth, galleryMainCol.width)
             }
         }
 
@@ -253,7 +251,7 @@ Item {
         // Split Layout: Cards Grid / List (Left) and Blueprint Detail (Right)
         GridLayout {
             Layout.fillWidth: true
-            columns: galleryRoot.width > 760 ? 2 : 1
+            columns: galleryRoot.width > 820 ? 2 : 1
             columnSpacing: Theme.spaceLg
             rowSpacing: Theme.spaceLg
             visible: PresetCtrl.profiles.length > 0
@@ -261,9 +259,10 @@ Item {
 
             // Left Column: Profile Cards List
             ColumnLayout {
-                Layout.preferredWidth: galleryRoot.width > 760 ? 380 : -1
-                Layout.maximumWidth: galleryRoot.width > 760 ? 440 : -1
-                Layout.fillWidth: galleryRoot.width <= 760
+                Layout.preferredWidth: galleryRoot.width > 820 ? 320 : -1
+                Layout.maximumWidth: galleryRoot.width > 820 ? 360 : -1
+                Layout.minimumWidth: 0
+                Layout.fillWidth: galleryRoot.width <= 820
                 Layout.alignment: Qt.AlignTop
                 spacing: Theme.spaceMd
 
@@ -294,6 +293,7 @@ Item {
                                     font.pixelSize: Theme.fontSizeMd
                                     font.weight: Font.DemiBold
                                     color: Theme.textPrimary
+                                    elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
 
@@ -397,28 +397,32 @@ Item {
                                 }
                             }
 
-                            // Tags Row
+                            // Tags Flow & Selection Footer
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: Theme.spaceSm
 
-                                Repeater {
-                                    model: modelData.tags || []
-                                    delegate: PFBadge {
-                                        text: modelData
-                                        variant: "neutral"
-                                        size: "xs"
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    Repeater {
+                                        model: modelData.tags || []
+                                        delegate: PFBadge {
+                                            text: modelData
+                                            variant: "neutral"
+                                            size: "xs"
+                                        }
                                     }
                                 }
 
-                                Item { Layout.fillWidth: true }
-
                                 Text {
-                                    text: PresetCtrl.selectedIndex === index ? "Selected ✓" : "View Blueprint →"
+                                    text: PresetCtrl.selectedIndex === index ? "Selected ✓" : "View →"
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSizeXs
                                     font.weight: Font.DemiBold
                                     color: PresetCtrl.selectedIndex === index ? Theme.accentLight : Theme.textMuted
+                                    Layout.alignment: Qt.AlignBottom
                                 }
                             }
                         }
@@ -429,7 +433,8 @@ Item {
             // Right Column: Detailed Profile Blueprint & Workbench Transfer
             PFCard {
                 Layout.fillWidth: true
-                Layout.minimumWidth: galleryRoot.width > 760 ? 340 : -1
+                Layout.preferredWidth: galleryRoot.width > 820 ? 1 : -1
+                Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignTop
                 implicitHeight: rightColContent.implicitHeight + (Theme.spaceXl * 2)
 
@@ -440,57 +445,56 @@ Item {
                     spacing: Theme.spaceLg
 
                     // Blueprint Header
-                    RowLayout {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceMd
+                        spacing: Theme.spaceXs
 
-                        ColumnLayout {
+                        Flow {
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXs
-
-                            RowLayout {
-                                spacing: Theme.spaceSm
-                                Text {
-                                    text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.name) || "Select Profile"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeXl
-                                    font.weight: Font.Bold
-                                    color: Theme.textPrimary
-                                }
-                                PFBadge {
-                                    text: "v" + ((PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.version) || "1.0.0")
-                                    variant: "neutral"
-                                    size: "xs"
-                                }
-                                PFBadge {
-                                    text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.category) || ""
-                                    variant: "accent"
-                                    size: "xs"
-                                }
-                            }
+                            spacing: Theme.spaceSm
 
                             Text {
-                                text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.tagline) || ""
+                                text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.name) || "Select Profile"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSm
-                                color: Theme.accentLight
+                                font.pixelSize: Theme.fontSizeXl
+                                font.weight: Font.Bold
+                                color: Theme.textPrimary
                             }
+                            PFBadge {
+                                text: "v" + ((PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.version) || "1.0.0")
+                                variant: "neutral"
+                                size: "xs"
+                            }
+                            PFBadge {
+                                text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.category) || ""
+                                variant: "accent"
+                                size: "xs"
+                            }
+                        }
 
-                            Text {
-                                text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.description) || ""
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSm
-                                color: Theme.textSecondary
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
+                        Text {
+                            text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.tagline) || ""
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSm
+                            color: Theme.accentLight
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        Text {
+                            text: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.description) || ""
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSm
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
                     }
 
                     // Metadata author & tags
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceMd
+                        spacing: Theme.spaceSm
 
                         Text {
                             text: "Author: " + ((PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.author) || "PlasmaForge")
@@ -498,8 +502,6 @@ Item {
                             font.pixelSize: Theme.fontSizeXs
                             color: Theme.textMuted
                         }
-
-                        Item { Layout.fillWidth: true }
 
                         Repeater {
                             model: (PresetCtrl.selectedProfile && PresetCtrl.selectedProfile.tags) || []
@@ -519,15 +521,15 @@ Item {
                     }
 
                     // Action Buttons Bar
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceMd
+                        spacing: Theme.spaceSm
 
                         PFButton {
                             text: "Stage in Theme Studio"
                             iconText: "🎨"
                             variant: "primary"
-                            size: "md"
+                            size: "sm"
                             onClicked: PresetCtrl.applyColorSchemeViaThemeStudio()
                         }
 
@@ -535,11 +537,9 @@ Item {
                             text: "Load into Desktop Builder"
                             iconText: "📐"
                             variant: "secondary"
-                            size: "md"
+                            size: "sm"
                             onClicked: PresetCtrl.loadLayoutIntoDesktopBuilder()
                         }
-
-                        Item { Layout.fillWidth: true }
 
                         PFButton {
                             text: "Export JSON"
@@ -582,7 +582,7 @@ Item {
                                 }
                             }
 
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
                                 spacing: Theme.spaceMd
 
@@ -607,10 +607,8 @@ Item {
                                     }
                                 }
 
-                                Item { Layout.fillWidth: true }
-
                                 // 4 color swatches with labels
-                                RowLayout {
+                                Flow {
                                     spacing: Theme.spaceSm
 
                                     Repeater {
@@ -622,29 +620,29 @@ Item {
                                         ]
                                         delegate: ColumnLayout {
                                             spacing: 2
-                                            Layout.alignment: Qt.AlignHCenter
 
                                             Rectangle {
-                                                width: 38
-                                                height: 24
+                                                width: 44
+                                                height: 22
                                                 radius: Theme.radiusSm
                                                 color: modelData.color
                                                 border.color: Theme.border
                                                 border.width: 1
+                                                Layout.alignment: Qt.AlignHCenter
                                             }
                                             Text {
                                                 text: modelData.label
                                                 font.family: Theme.fontFamily
                                                 font.pixelSize: Theme.fontSizeXs
                                                 color: Theme.textMuted
-                                                horizontalAlignment: Text.AlignHCenter
+                                                Layout.alignment: Qt.AlignHCenter
                                             }
                                             Text {
                                                 text: modelData.color
                                                 font.family: Theme.fontMono
                                                 font.pixelSize: 9
                                                 color: Theme.textSecondary
-                                                horizontalAlignment: Text.AlignHCenter
+                                                Layout.alignment: Qt.AlignHCenter
                                             }
                                         }
                                     }
@@ -676,6 +674,7 @@ Item {
                                     font.pixelSize: Theme.fontSizeXs
                                     font.weight: Font.DemiBold
                                     color: Theme.accentLight
+                                    elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 PFBadge {
@@ -687,20 +686,22 @@ Item {
 
                             GridLayout {
                                 Layout.fillWidth: true
-                                columns: 2
+                                columns: galleryRoot.width > 1060 ? 2 : 1
                                 rowSpacing: Theme.spaceSm
-                                columnSpacing: Theme.spaceLg
+                                columnSpacing: Theme.spaceMd
 
                                 // Top Panel Summary Card
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 64
+                                    Layout.preferredWidth: 1
+                                    implicitHeight: topPanelSummaryCol.implicitHeight + (Theme.spaceSm * 2)
                                     radius: Theme.radiusSm
                                     color: Qt.rgba(1, 1, 1, 0.02)
                                     border.color: Theme.borderSubtle
                                     border.width: 1
 
                                     ColumnLayout {
+                                        id: topPanelSummaryCol
                                         anchors.fill: parent
                                         anchors.margins: Theme.spaceSm
                                         spacing: 2
@@ -711,6 +712,7 @@ Item {
                                             font.pixelSize: Theme.fontSizeSm
                                             font.weight: Font.DemiBold
                                             color: Theme.textPrimary
+                                            Layout.fillWidth: true
                                         }
                                         Text {
                                             text: {
@@ -722,6 +724,8 @@ Item {
                                             font.family: Theme.fontMono
                                             font.pixelSize: Theme.fontSizeXs
                                             color: Theme.textSecondary
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
                                         }
                                     }
                                 }
@@ -729,13 +733,15 @@ Item {
                                 // Dock Summary Card
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 64
+                                    Layout.preferredWidth: 1
+                                    implicitHeight: dockSummaryCol.implicitHeight + (Theme.spaceSm * 2)
                                     radius: Theme.radiusSm
                                     color: Qt.rgba(1, 1, 1, 0.02)
                                     border.color: Theme.borderSubtle
                                     border.width: 1
 
                                     ColumnLayout {
+                                        id: dockSummaryCol
                                         anchors.fill: parent
                                         anchors.margins: Theme.spaceSm
                                         spacing: 2
@@ -746,6 +752,7 @@ Item {
                                             font.pixelSize: Theme.fontSizeSm
                                             font.weight: Font.DemiBold
                                             color: Theme.textPrimary
+                                            Layout.fillWidth: true
                                         }
                                         Text {
                                             text: {
@@ -757,6 +764,8 @@ Item {
                                             font.family: Theme.fontMono
                                             font.pixelSize: Theme.fontSizeXs
                                             color: Theme.textSecondary
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
                                         }
                                     }
                                 }
@@ -787,10 +796,11 @@ Item {
                                     font.pixelSize: Theme.fontSizeXs
                                     font.weight: Font.DemiBold
                                     color: Theme.textMuted
+                                    elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 PFBadge {
-                                    text: "Preview Only (Non-Destructive)"
+                                    text: "Preview Only"
                                     variant: "neutral"
                                     size: "xs"
                                 }
@@ -807,11 +817,13 @@ Item {
 
                             GridLayout {
                                 Layout.fillWidth: true
-                                columns: 2
+                                columns: galleryRoot.width > 960 ? 2 : 1
                                 rowSpacing: Theme.spaceSm
                                 columnSpacing: Theme.spaceLg
 
                                 ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
                                     spacing: 2
                                     Text {
                                         text: "Typography Reference:"
@@ -826,10 +838,14 @@ Item {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeSm
                                         color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
                                     }
                                 }
 
                                 ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
                                     spacing: 2
                                     Text {
                                         text: "Wallpaper Reference:"
@@ -844,10 +860,14 @@ Item {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeSm
                                         color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
                                     }
                                 }
 
                                 ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
                                     spacing: 2
                                     Text {
                                         text: "Widget Simulation:"
@@ -862,10 +882,14 @@ Item {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeSm
                                         color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
                                     }
                                 }
 
                                 ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
                                     spacing: 2
                                     Text {
                                         text: "Simulation Notes:"
