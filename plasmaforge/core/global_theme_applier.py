@@ -20,7 +20,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -41,6 +41,20 @@ SAFE_THEME_ID_REGEX = re.compile(r"^[a-zA-Z0-9_.\-]+$")
 
 
 @dataclass
+class ThemeDependency:
+    """Structured dependency status for a Global Theme component."""
+
+    component: str
+    name: str
+    requirement: str  # "required" or "optional"
+    installed: bool
+    fallback_note: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class GlobalThemeApplyResult:
     """Result of a Global Theme application operation."""
 
@@ -53,12 +67,15 @@ class GlobalThemeApplyResult:
     diff_preview: str = ""
     affected_components: Dict[str, str] = None  # type: ignore[assignment]
     unsupported_warnings: List[str] = None  # type: ignore[assignment]
+    dependencies: List[Dict[str, Any]] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.affected_components is None:
             self.affected_components = {}
         if self.unsupported_warnings is None:
             self.unsupported_warnings = []
+        if self.dependencies is None:
+            self.dependencies = []
 
 
 class GlobalThemeApplier:
@@ -75,13 +92,32 @@ class GlobalThemeApplier:
         self.backup_manager = backup_manager or BackupManager()
         self.safe_mode = safe_mode
         self.source_config_dir = source_config_dir or (Path.home() / ".config")
-        self.tool_binary = tool_binary or shutil.which("plasma-apply-lookandfeel")
+        self.tool_binary = (
+            tool_binary
+            if tool_binary is not None
+            else shutil.which("plasma-apply-lookandfeel")
+        )
         self.inspector = inspector or ThemePackageInspector()
         self.safety_engine = TransactionalSafetyEngine(
             backup_manager=self.backup_manager,
             safe_mode=self.safe_mode,
             source_config_dir=self.source_config_dir,
         )
+
+    def _xdg_data_roots(self) -> List[Path]:
+        """Return ordered XDG data roots for read-only asset discovery."""
+        xdg_data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        xdg_data_dirs_raw = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+        roots: List[Path] = [xdg_data_home]
+        for raw in xdg_data_dirs_raw.split(":"):
+            if raw.strip():
+                p = Path(raw.strip())
+                if p not in roots:
+                    roots.append(p)
+        usr_share = Path("/usr/share")
+        if usr_share not in roots:
+            roots.append(usr_share)
+        return roots
 
     def find_theme(self, theme_id: str) -> Optional[InstalledThemeInfo]:
         """Locate an installed theme by ID or directory name."""
@@ -128,6 +164,119 @@ class GlobalThemeApplier:
 
         return "org.kde.breeze.desktop"
 
+    def inspect_theme_dependencies(self, theme_info: InstalledThemeInfo) -> List[ThemeDependency]:
+        """Inspect required and optional dependencies referenced by a Global Theme.
+
+        PlasmaForge never silently installs third-party icon, cursor, or style packages.
+        """
+        deps: List[ThemeDependency] = []
+        pkg_path = Path(theme_info.path)
+        pkg_valid = pkg_path.is_dir() and (
+            (pkg_path / "metadata.json").is_file() or (pkg_path / "metadata.desktop").is_file()
+        )
+        deps.append(
+            ThemeDependency(
+                component="Look & Feel Package",
+                name=theme_info.id,
+                requirement="required",
+                installed=pkg_valid,
+                fallback_note=(
+                    "Installed Look & Feel package is ready."
+                    if pkg_valid
+                    else "Required Global Theme package files are missing and cannot be applied."
+                ),
+            )
+        )
+
+        components = dict(theme_info.components)
+
+        if "Color Scheme" in components and components["Color Scheme"]:
+            cs_name = components["Color Scheme"]
+            cs_present = self._is_color_scheme_present(cs_name, pkg_path)
+            deps.append(
+                ThemeDependency(
+                    component="Color Scheme",
+                    name=cs_name,
+                    requirement="optional",
+                    installed=cs_present,
+                    fallback_note=(
+                        "Color scheme is installed."
+                        if cs_present
+                        else f"Optional color scheme '{cs_name}' is not installed; KDE Plasma will keep the current palette unless installed separately."
+                    ),
+                )
+            )
+
+        if "Plasma Desktop Theme" in components and components["Plasma Desktop Theme"]:
+            dt_name = components["Plasma Desktop Theme"]
+            dt_present = self._is_plasma_style_present(dt_name)
+            deps.append(
+                ThemeDependency(
+                    component="Plasma Desktop Theme",
+                    name=dt_name,
+                    requirement="optional",
+                    installed=dt_present,
+                    fallback_note=(
+                        "Plasma desktop style is installed."
+                        if dt_present
+                        else f"Optional Plasma style '{dt_name}' is not installed; KDE Plasma will fall back to the default shell theme."
+                    ),
+                )
+            )
+
+        if "Icon Theme" in components and components["Icon Theme"]:
+            ic_name = components["Icon Theme"]
+            ic_present = self._is_icon_theme_present(ic_name)
+            deps.append(
+                ThemeDependency(
+                    component="Icon Theme",
+                    name=ic_name,
+                    requirement="optional",
+                    installed=ic_present,
+                    fallback_note=(
+                        "Icon theme is installed."
+                        if ic_present
+                        else f"Optional third-party icon theme '{ic_name}' is not installed. PlasmaForge will not silently install external themes; KDE Plasma will fall back to default icons."
+                    ),
+                )
+            )
+
+        if "Cursor Theme" in components and components["Cursor Theme"]:
+            cur_name = components["Cursor Theme"]
+            cur_present = self._is_cursor_theme_present(cur_name)
+            deps.append(
+                ThemeDependency(
+                    component="Cursor Theme",
+                    name=cur_name,
+                    requirement="optional",
+                    installed=cur_present,
+                    fallback_note=(
+                        "Cursor theme is installed."
+                        if cur_present
+                        else f"Optional third-party cursor theme '{cur_name}' is not installed. PlasmaForge will not silently install external themes; KDE Plasma will fall back to default cursors."
+                    ),
+                )
+            )
+
+        if "Window Decoration" in components and components["Window Decoration"]:
+            wd_name = components["Window Decoration"]
+            wd_present = self._is_window_decoration_present(wd_name)
+            deps.append(
+                ThemeDependency(
+                    component="Window Decoration",
+                    name=wd_name,
+                    requirement="optional",
+                    installed=wd_present,
+                    fallback_note=(
+                        "Window decoration theme is installed."
+                        if wd_present
+                        else f"Optional window decoration '{wd_name}' is not installed; KWin will fall back to Breeze window decorations."
+                    ),
+                )
+            )
+
+        return deps
+
     def analyze_theme_impact(self, theme_info: InstalledThemeInfo) -> Tuple[Dict[str, str], List[str], List[str]]:
         """Analyze what configuration files and components the theme will modify.
 
@@ -158,52 +307,75 @@ class GlobalThemeApplier:
                         affected_files_set.add("kcminputrc")
                     elif sec.startswith("plasma-org.kde.plasma.desktop-appletsrc"):
                         affected_files_set.add("plasma-org.kde.plasma.desktop-appletsrc")
-
-                # Check if third-party icon theme is missing
-                icon_theme = cfg.get("kdeglobals][Icons", "Theme", fallback="")
-                if not icon_theme and cfg.has_section("kdeglobals"):
-                    # alternative format
-                    pass
-                if "Icon Theme" in affected_components:
-                    ic_name = affected_components["Icon Theme"]
-                    if not self._is_icon_theme_present(ic_name):
-                        warnings.append(
-                            f"Icon theme '{ic_name}' referenced in theme defaults is not currently installed; KDE will fallback to default icons."
-                        )
-
-                # Check if cursor theme is missing
-                if "Cursor Theme" in affected_components:
-                    cur_name = affected_components["Cursor Theme"]
-                    if not self._is_cursor_theme_present(cur_name):
-                        warnings.append(
-                            f"Cursor theme '{cur_name}' is not currently installed; KDE will fallback to default cursors."
-                        )
             except Exception:
                 pass
+
+        for dep in self.inspect_theme_dependencies(theme_info):
+            if not dep.installed:
+                tag = "[Required]" if dep.requirement == "required" else "[Optional]"
+                warnings.append(f"{tag} {dep.fallback_note}")
 
         # At minimum, kdeglobals and plasmarc are always touched by Look and Feel packages
         affected_files = sorted(list(affected_files_set))
         return affected_components, affected_files, warnings
 
+    def _is_color_scheme_present(self, scheme_name: str, pkg_path: Optional[Path] = None) -> bool:
+        """Check if a color scheme file exists in XDG color-schemes paths or bundled in package."""
+        if not scheme_name:
+            return True
+        clean = scheme_name.strip().lower()
+        if pkg_path and (pkg_path / "contents" / "colors").is_dir():
+            if any(p.stem.lower() == clean for p in (pkg_path / "contents" / "colors").glob("*.colors")):
+                return True
+        for root in self._xdg_data_roots():
+            cs_dir = root / "color-schemes"
+            if not cs_dir.is_dir():
+                continue
+            if (cs_dir / f"{scheme_name}.colors").is_file():
+                return True
+            if any(p.stem.lower() == clean for p in cs_dir.glob("*.colors")):
+                return True
+        return False
+
+    def _is_plasma_style_present(self, style_name: str) -> bool:
+        """Check if a Plasma desktop theme exists in XDG plasma/desktoptheme directories."""
+        if not style_name or style_name.strip().lower() == "default":
+            return True
+        for root in self._xdg_data_roots():
+            if (root / "plasma" / "desktoptheme" / style_name).is_dir():
+                return True
+        return False
+
+    def _is_window_decoration_present(self, decoration_name: str) -> bool:
+        """Check if a KWin Aurorae decoration theme exists; built-in Breeze/Plastik are treated as present."""
+        if not decoration_name:
+            return True
+        clean = decoration_name.strip()
+        lower = clean.lower()
+        if lower in ("breeze", "org.kde.breeze", "org.kde.kwin.aurorae", "plastik", "kwin4_decoration_qml_plastik"):
+            return True
+        aurorae_name = clean
+        if aurorae_name.startswith("__aurorae__svg__"):
+            aurorae_name = aurorae_name[len("__aurorae__svg__"):]
+        for root in self._xdg_data_roots():
+            if (root / "aurorae" / "themes" / aurorae_name).is_dir():
+                return True
+        return False
+
     def _is_icon_theme_present(self, theme_name: str) -> bool:
-        """Check if an icon theme directory exists in system or user icons directories."""
+        """Check if an icon theme directory exists in XDG user or system icons directories."""
         if not theme_name:
             return True
-        candidates = [
-            Path.home() / ".local" / "share" / "icons" / theme_name,
-            Path("/usr/share/icons") / theme_name,
-        ]
+        candidates = [root / "icons" / theme_name for root in self._xdg_data_roots()]
+        candidates.append(Path.home() / ".icons" / theme_name)
         return any(c.is_dir() for c in candidates)
 
     def _is_cursor_theme_present(self, theme_name: str) -> bool:
-        """Check if a cursor theme directory exists."""
+        """Check if a cursor theme directory exists in XDG icons or ~/.icons directories."""
         if not theme_name:
             return True
-        candidates = [
-            Path.home() / ".local" / "share" / "icons" / theme_name,
-            Path.home() / ".icons" / theme_name,
-            Path("/usr/share/icons") / theme_name,
-        ]
+        candidates = [root / "icons" / theme_name for root in self._xdg_data_roots()]
+        candidates.append(Path.home() / ".icons" / theme_name)
         return any(c.is_dir() for c in candidates)
 
     def generate_diff_preview(self, theme_info: InstalledThemeInfo) -> str:
@@ -264,6 +436,7 @@ class GlobalThemeApplier:
 
         # 2. Analyze impact and generate preview
         components, affected_files, warnings = self.analyze_theme_impact(theme)
+        dependencies = [dep.to_dict() for dep in self.inspect_theme_dependencies(theme)]
         diff_text = self.generate_diff_preview(theme)
 
         # 3. Check if already active
@@ -280,6 +453,7 @@ class GlobalThemeApplier:
                 is_dry_run=is_safe,
                 affected_components=components,
                 unsupported_warnings=warnings,
+                dependencies=dependencies,
             )
 
         # 4. Define apply and verify steps
@@ -346,6 +520,7 @@ class GlobalThemeApplier:
             diff_preview=diff_text,
             affected_components=components,
             unsupported_warnings=warnings,
+            dependencies=dependencies,
         )
 
     def restore_backup(self, backup_id: str, target_theme_id: Optional[str] = None) -> Tuple[bool, str]:

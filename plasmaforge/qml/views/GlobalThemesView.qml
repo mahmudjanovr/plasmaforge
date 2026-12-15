@@ -853,6 +853,88 @@ Item {
                         }
                     }
 
+                    // Dependencies & Third-Party Assets Status (for installed themes)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXs
+                        visible: Boolean(StoreCtrl.selectedTheme && StoreCtrl.selectedTheme.dependencies && StoreCtrl.selectedTheme.dependencies.length > 0)
+
+                        Text {
+                            text: "Dependencies & Compatibility"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSm
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+
+                        Repeater {
+                            model: (StoreCtrl.selectedTheme && StoreCtrl.selectedTheme.dependencies) ? StoreCtrl.selectedTheme.dependencies : []
+
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: depRowCol.implicitHeight + (Theme.spaceSm * 2)
+                                radius: Theme.radiusSm
+                                color: modelData.installed ? Qt.rgba(1, 1, 1, 0.02) : Qt.rgba(0.96, 0.62, 0.04, 0.08)
+                                border.color: modelData.installed ? Theme.borderSubtle : Theme.warningMuted
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: depRowCol
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceSm
+                                    spacing: 2
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+
+                                        Text {
+                                            text: modelData.component + ": " + modelData.name
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeXs
+                                            font.weight: Font.DemiBold
+                                            color: Theme.textPrimary
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        PFBadge {
+                                            text: modelData.requirement === "required" ? "Required" : "Optional"
+                                            variant: modelData.requirement === "required" ? "accent" : "neutral"
+                                            size: "xs"
+                                        }
+
+                                        PFBadge {
+                                            text: modelData.installed ? "Installed" : "Missing"
+                                            variant: modelData.installed ? "success" : "warning"
+                                            size: "xs"
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: !modelData.installed
+                                        text: modelData.fallback_note
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeXs
+                                        color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: Boolean(StoreCtrl.selectedTheme && StoreCtrl.selectedTheme.missing_dependency_count > 0)
+                            text: "PlasmaForge never silently installs third-party icon or cursor packs. Missing optional assets safely fall back to KDE defaults."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeXs
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
                     Item { height: Theme.spaceXl; Layout.fillWidth: true }
                 }
             }
@@ -875,15 +957,22 @@ Item {
         }
 
         PFCard {
+            id: applyModalCard
             anchors.centerIn: parent
-            width: Math.min(parent.width - 64, 620)
-            implicitHeight: modalCol.implicitHeight + (Theme.spaceXl * 2)
+            width: Math.min(parent.width - 48, 640)
+            height: Math.min(modalCol.implicitHeight + (Theme.spaceXl * 2), parent.height - 48)
 
-            ColumnLayout {
-                id: modalCol
+            ScrollView {
+                id: modalScroll
                 anchors.fill: parent
                 anchors.margins: Theme.spaceXl
-                spacing: Theme.spaceMd
+                contentWidth: availableWidth
+                clip: true
+
+                ColumnLayout {
+                    id: modalCol
+                    width: modalScroll.availableWidth
+                    spacing: Theme.spaceMd
 
                 // Modal Header
                 RowLayout {
@@ -916,6 +1005,8 @@ Item {
                             font.pixelSize: Theme.fontSizeMd
                             font.weight: Font.Bold
                             color: Theme.textPrimary
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
 
                         Text {
@@ -923,6 +1014,8 @@ Item {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeXs
                             color: Theme.textSecondary
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
 
@@ -979,29 +1072,69 @@ Item {
                     }
                 }
 
-                // Warnings section (if any third-party dependencies are unverified)
+                // Structured Dependency Checklist (Required vs Optional)
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    visible: StoreCtrl.confirmWarnings.length > 0
+                    visible: StoreCtrl.confirmDependencies.length > 0
 
                     Text {
-                        text: "Notices & Dependency Notes:"
+                        text: "Theme Dependencies (Required vs Optional):"
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeXs
                         font.weight: Font.DemiBold
-                        color: Theme.warning
+                        color: Theme.textPrimary
                     }
 
-                    Repeater {
-                        model: StoreCtrl.confirmWarnings
-                        delegate: Text {
-                            text: "• " + modelData
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: StoreCtrl.confirmDependencies
+                            delegate: PFBadge {
+                                text: modelData.component + " (" + (modelData.requirement === "required" ? "Required" : "Optional") + "): " + (modelData.installed ? "OK" : "Missing")
+                                variant: modelData.installed ? "success" : (modelData.requirement === "required" ? "danger" : "warning")
+                                size: "xs"
+                            }
+                        }
+                    }
+                }
+
+                // Warnings section (if any third-party dependencies are missing)
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: warningsCol.implicitHeight + (Theme.spaceMd * 2)
+                    visible: StoreCtrl.confirmWarnings.length > 0
+                    color: Qt.rgba(0.96, 0.62, 0.04, 0.08)
+                    border.color: Theme.warningMuted
+                    border.width: 1
+                    radius: Theme.radiusMd
+
+                    ColumnLayout {
+                        id: warningsCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: 4
+
+                        Text {
+                            text: "⚠ Missing Third-Party Dependencies (Not Auto-Installed):"
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeXs
-                            color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
+                            font.weight: Font.DemiBold
+                            color: Theme.warning
+                        }
+
+                        Repeater {
+                            model: StoreCtrl.confirmWarnings
+                            delegate: Text {
+                                text: "• " + modelData
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeXs
+                                color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
                     }
                 }
@@ -1019,7 +1152,8 @@ Item {
                         color: Theme.textPrimary
                     }
 
-                    RowLayout {
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: 6
                         Repeater {
                             model: StoreCtrl.confirmAffectedFiles
@@ -1032,7 +1166,7 @@ Item {
                     }
                 }
 
-                // Diff / Impact preview preview box
+                // Diff / Impact preview box
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 120
@@ -1043,16 +1177,18 @@ Item {
                     clip: true
 
                     ScrollView {
+                        id: applyDiffScroll
                         anchors.fill: parent
                         anchors.margins: Theme.spaceSm
+                        contentWidth: availableWidth
 
                         Text {
-                            width: parent.width
+                            width: applyDiffScroll.availableWidth
                             text: StoreCtrl.currentDiffPreview
                             font.family: Theme.fontMono
                             font.pixelSize: 11
                             color: Theme.textSecondary
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -1080,6 +1216,7 @@ Item {
                     }
                 }
             }
+        }
         }
     }
 }

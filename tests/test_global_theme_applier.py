@@ -229,3 +229,79 @@ def test_restore_backup_functionality(tmp_path: Path) -> None:
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(config_dir / "kdeglobals")
     assert cfg.get("KDE", "LookAndFeelPackage") == "org.kde.breeze.desktop"
+
+
+def test_dependency_inspection_detects_missing_optional_third_party_themes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing icon, cursor, plasma style, and window decoration dependencies must be flagged clearly as optional."""
+    config_dir, theme_dir, theme_info = _setup_theme_fixture(tmp_path)
+    xdg_data = tmp_path / "empty_xdg_data"
+    xdg_data.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(xdg_data))
+
+    theme_info.components = {
+        "Color Scheme": "MissingCustomScheme",
+        "Icon Theme": "MissingPapirusIcons",
+        "Cursor Theme": "MissingBibataCursors",
+        "Plasma Desktop Theme": "MissingCustomPlasmaStyle",
+        "Window Decoration": "__aurorae__svg__MissingAurorae",
+    }
+
+    applier = GlobalThemeApplier(source_config_dir=config_dir, safe_mode=True)
+    deps = applier.inspect_theme_dependencies(theme_info)
+    by_comp = {d.component: d for d in deps}
+
+    assert by_comp["Look & Feel Package"].requirement == "required"
+    assert by_comp["Look & Feel Package"].installed is True
+
+    for opt_comp in (
+        "Color Scheme",
+        "Icon Theme",
+        "Cursor Theme",
+        "Plasma Desktop Theme",
+        "Window Decoration",
+    ):
+        assert by_comp[opt_comp].requirement == "optional"
+        assert by_comp[opt_comp].installed is False
+
+    _, _, warnings = applier.analyze_theme_impact(theme_info)
+    assert any("MissingPapirusIcons" in w and "[Optional]" in w and "not silently install" in w for w in warnings)
+    assert any("MissingBibataCursors" in w and "[Optional]" in w and "not silently install" in w for w in warnings)
+    # Never silently create or install third-party icon/cursor directories
+    assert not (xdg_data / "icons" / "MissingPapirusIcons").exists()
+    assert not (xdg_data / "icons" / "MissingBibataCursors").exists()
+
+
+def test_dependency_inspection_recognizes_installed_third_party_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installed icon, cursor, color scheme, plasma style, and aurorae themes must report installed=True with zero warnings."""
+    config_dir, theme_dir, theme_info = _setup_theme_fixture(tmp_path)
+    xdg_data = tmp_path / "populated_xdg_data"
+    (xdg_data / "color-schemes").mkdir(parents=True)
+    (xdg_data / "color-schemes" / "CustomNord.colors").write_text("[General]\nName=Custom Nord\n")
+    (xdg_data / "icons" / "CustomIcons").mkdir(parents=True)
+    (xdg_data / "icons" / "CustomCursors").mkdir(parents=True)
+    (xdg_data / "plasma" / "desktoptheme" / "CustomPlasmaStyle").mkdir(parents=True)
+    (xdg_data / "aurorae" / "themes" / "CustomAurorae").mkdir(parents=True)
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(xdg_data))
+
+    theme_info.components = {
+        "Color Scheme": "CustomNord",
+        "Icon Theme": "CustomIcons",
+        "Cursor Theme": "CustomCursors",
+        "Plasma Desktop Theme": "CustomPlasmaStyle",
+        "Window Decoration": "__aurorae__svg__CustomAurorae",
+    }
+
+    applier = GlobalThemeApplier(source_config_dir=config_dir, safe_mode=True)
+    deps = applier.inspect_theme_dependencies(theme_info)
+    assert all(d.installed for d in deps)
+
+    _, _, warnings = applier.analyze_theme_impact(theme_info)
+    assert warnings == []
+

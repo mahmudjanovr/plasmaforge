@@ -101,6 +101,7 @@ class StoreController(QObject):
         self._confirm_theme_name: str = ""
         self._confirm_affected_files: List[str] = []
         self._confirm_warnings: List[str] = []
+        self._confirm_dependencies: List[Dict[str, Any]] = []
         self._current_diff_preview: str = ""
         self._is_applying: bool = False
 
@@ -213,6 +214,10 @@ class StoreController(QObject):
     @Property("QVariantList", notify=applyDialogStateChanged)
     def confirmWarnings(self) -> List[str]:
         return self._confirm_warnings
+
+    @Property("QVariantList", notify=applyDialogStateChanged)
+    def confirmDependencies(self) -> List[Dict[str, Any]]:
+        return self._confirm_dependencies
 
     @Property(str, notify=applyDialogStateChanged)
     def currentDiffPreview(self) -> str:
@@ -426,11 +431,14 @@ class StoreController(QObject):
         d = item.to_dict()
         inst = self._find_installed_match(item)
         if inst:
+            deps = [dep.to_dict() for dep in self._applier.inspect_theme_dependencies(inst)]
             d["is_installed"] = True
             d["installed_id"] = inst.id
             d["installed_version"] = inst.version
             d["installed_path"] = inst.path
             d["components"] = inst.components
+            d["dependencies"] = deps
+            d["missing_dependency_count"] = sum(1 for dep in deps if not dep["installed"])
             d["is_active"] = (
                 self._active_theme_id.lower() == inst.id.lower()
                 or self._active_theme_id.lower() == inst.name.lower()
@@ -441,6 +449,8 @@ class StoreController(QObject):
             d["installed_version"] = ""
             d["installed_path"] = ""
             d["components"] = {}
+            d["dependencies"] = []
+            d["missing_dependency_count"] = 0
             d["is_active"] = False
 
         self._selected_theme_data = d
@@ -551,12 +561,14 @@ class StoreController(QObject):
             return
 
         components, affected_files, warnings = self._applier.analyze_theme_impact(inst)
+        dependencies = [dep.to_dict() for dep in self._applier.inspect_theme_dependencies(inst)]
         diff_text = self._applier.generate_diff_preview(inst)
 
         self._confirm_theme_id = inst.id
         self._confirm_theme_name = inst.name
         self._confirm_affected_files = affected_files
         self._confirm_warnings = warnings
+        self._confirm_dependencies = dependencies
         self._current_diff_preview = diff_text
         self._show_apply_dialog = True
         self.applyDialogStateChanged.emit()
@@ -569,6 +581,7 @@ class StoreController(QObject):
         self._confirm_theme_name = ""
         self._confirm_affected_files = []
         self._confirm_warnings = []
+        self._confirm_dependencies = []
         self._current_diff_preview = ""
         self.applyDialogStateChanged.emit()
 

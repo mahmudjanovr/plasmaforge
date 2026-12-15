@@ -12,11 +12,8 @@ from plasmaforge.core.theme_installer import InstalledThemeInfo, ThemeInstaller
 
 
 @pytest.fixture(scope="session")
-def qcore_app():
-    app = QCoreApplication.instance()
-    if app is None:
-        app = QCoreApplication([])
-    return app
+def qcore_app(qapp):
+    return qapp
 
 
 def _create_mock_theme(theme_id: str, name: str, version: str = "1.0") -> StoreThemeEntry:
@@ -151,11 +148,17 @@ def test_store_controller_apply_dialog_flow(qcore_app) -> None:
     ]
     mock_installer.inspector = mock_inspector
 
+    from plasmaforge.core.global_theme_applier import ThemeDependency
+
     mock_applier.analyze_theme_impact.return_value = (
         {"Color Scheme": "SampleColors"},
         ["kdeglobals", "plasmarc"],
-        ["Icon theme missing note"],
+        ["[Optional] Optional third-party icon theme 'MissingIcons' is not installed."],
     )
+    mock_applier.inspect_theme_dependencies.return_value = [
+        ThemeDependency("Look & Feel Package", "org.sample.laf", "required", True, "Ready"),
+        ThemeDependency("Icon Theme", "MissingIcons", "optional", False, "Not installed"),
+    ]
     mock_applier.generate_diff_preview.return_value = "# Diff Preview Content"
 
     ctrl = StoreController(installer=mock_installer, applier=mock_applier)
@@ -166,9 +169,16 @@ def test_store_controller_apply_dialog_flow(qcore_app) -> None:
     assert ctrl.confirmThemeId == "org.sample.laf"
     assert ctrl.confirmThemeName == "Sample LAF"
     assert ctrl.confirmAffectedFiles == ["kdeglobals", "plasmarc"]
-    assert ctrl.confirmWarnings == ["Icon theme missing note"]
+    assert ctrl.confirmWarnings == [
+        "[Optional] Optional third-party icon theme 'MissingIcons' is not installed."
+    ]
+    assert len(ctrl.confirmDependencies) == 2
+    assert ctrl.confirmDependencies[0]["requirement"] == "required"
+    assert ctrl.confirmDependencies[1]["requirement"] == "optional"
+    assert ctrl.confirmDependencies[1]["installed"] is False
     assert ctrl.currentDiffPreview == "# Diff Preview Content"
 
     ctrl.cancelApplyTheme()
     assert ctrl.showApplyConfirmDialog is False
     assert ctrl.confirmThemeId == ""
+    assert ctrl.confirmDependencies == []
