@@ -127,3 +127,101 @@ def test_missing_kf6_config_does_not_block_live_mode_readiness(monkeypatch) -> N
     assert "qdbus6" in report_missing
 
 
+def test_detect_frameworks_version_arch_pacman_fallback_and_diagnostics(monkeypatch) -> None:
+    """Falls back to pacman -Q on Arch Linux and strips pkgrel/epoch cleanly."""
+    import subprocess
+
+    from plasmaforge.core.system_info import (
+        detect_frameworks_version,
+        format_diagnostics_report,
+    )
+
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: f"/usr/bin/{cmd}" if cmd in {"kreadconfig6", "pacman"} else None,
+    )
+
+    def fake_check_output(args, **kwargs):
+        if "kreadconfig6" in args[0]:
+            raise subprocess.CalledProcessError(1, args)
+        if args == ["/usr/bin/pacman", "-Q", "kcoreaddons"]:
+            return "kcoreaddons 6.33.0-1\n"
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr("subprocess.check_output", fake_check_output)
+    assert detect_frameworks_version() == "6.33.0"
+
+    info = get_system_info()
+    report = format_diagnostics_report(info)
+    assert "KDE Frameworks Version : 6.33.0" in report
+
+    # Falls through to next Frameworks package if kcoreaddons is missing, and strips epoch
+    def fake_kconfig_epoch(args, **kwargs):
+        if args == ["/usr/bin/pacman", "-Q", "kconfig"]:
+            return "kconfig 1:6.33.0-2.1\n"
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr("subprocess.check_output", fake_kconfig_epoch)
+    assert detect_frameworks_version() == "6.33.0"
+
+
+def test_detect_frameworks_version_arch_pacman_missing_or_malformed(monkeypatch) -> None:
+    """Returns 'Unknown' when Frameworks packages are missing or output is malformed."""
+    import subprocess
+
+    from plasmaforge.core.system_info import detect_frameworks_version
+
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: "/usr/bin/pacman" if cmd == "pacman" else None,
+    )
+
+    def fake_missing(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr("subprocess.check_output", fake_missing)
+    assert detect_frameworks_version() == "Unknown"
+
+    for bad_output in (
+        "",
+        "kcoreaddons",
+        "kcoreaddons not-a-version",
+        "kcoreaddons 6.33.0-",
+        "kcoreaddons 6",
+        "wrongpkg 6.33.0-1",
+        "error: package 'kcoreaddons' was not found",
+    ):
+        monkeypatch.setattr("subprocess.check_output", lambda args, _o=bad_output, **kw: _o)
+        assert detect_frameworks_version() == "Unknown"
+
+
+def test_detect_frameworks_version_prefers_existing_cli_before_pacman(monkeypatch) -> None:
+    """Existing kf6-config / kreadconfig6 detection takes priority over pacman."""
+    from plasmaforge.core.system_info import detect_frameworks_version
+
+    called = []
+
+    def fake_check_output(args, **kwargs):
+        called.append(args[0])
+        if args[0].endswith("kf6-config"):
+            return "Qt: 6.12.1\nKDE Frameworks: 6.14.0\nkf6-config: 1.0\n"
+        if args[0].endswith("kreadconfig6"):
+            return "kreadconfig6 6.15.0\n"
+        raise AssertionError(f"Unexpected fallback call: {args}")
+
+    monkeypatch.setattr("subprocess.check_output", fake_check_output)
+
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: f"/usr/bin/{cmd}" if cmd in {"kf6-config", "kreadconfig6", "pacman"} else None,
+    )
+    assert detect_frameworks_version() == "6.14.0"
+    assert called == ["/usr/bin/kf6-config"]
+
+    called.clear()
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: f"/usr/bin/{cmd}" if cmd in {"kreadconfig6", "pacman"} else None,
+    )
+    assert detect_frameworks_version() == "6.15.0"
+    assert called == ["/usr/bin/kreadconfig6"]

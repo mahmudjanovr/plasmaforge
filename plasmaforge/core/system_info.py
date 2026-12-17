@@ -121,6 +121,31 @@ def detect_frameworks_version() -> str:
         except Exception:
             continue
 
+    # Fallback for Arch Linux (and derivatives) where kf6-config is not packaged
+    # and kreadconfig6/kwriteconfig6 may not expose a parseable version.
+    pacman_bin = shutil.which("pacman")
+    if pacman_bin:
+        for pkg in ("kcoreaddons", "kconfig", "kio", "kwidgetsaddons", "kxmlgui"):
+            try:
+                output = subprocess.check_output(
+                    [pacman_bin, "-Q", pkg],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                ).strip()
+                parts = output.split()
+                if len(parts) < 2 or parts[0] != pkg:
+                    continue
+                # Extract upstream version from e.g. "6.33.0-1" or "1:6.33.0-1.1"
+                ver_match = re.match(
+                    r"^(?:\d+:)?(\d+\.\d+(?:\.\d+)?)(?:-[A-Za-z0-9_.]+)?$",
+                    parts[1],
+                )
+                if ver_match:
+                    return ver_match.group(1)
+            except Exception:
+                continue
+
     return "Unknown"
 
 
