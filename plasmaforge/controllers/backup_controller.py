@@ -59,6 +59,7 @@ class BackupController(QObject):
         self._delete_target_created_at = ""
         self._delete_target_file_count = 0
         self._delete_target_size_kb = 0
+        self._pending_batch_delete_ids: List[str] = []
 
         self.refreshSnapshots()
 
@@ -307,7 +308,9 @@ class BackupController(QObject):
             return
 
         # Check if protected
-        if target_id in self._protected_snapshot_ids:
+        protected = {p.strip() for p in self._protected_snapshot_ids if p.strip()}
+        if target_id in protected:
+            self._clear_delete_confirm_state()
             self.snapshotOperationCompleted.emit(
                 f"Cannot delete snapshot '{target_id}': it is protected by an active transaction.",
                 False,
@@ -332,6 +335,18 @@ class BackupController(QObject):
         self._show_delete_confirm_dialog = True
         self.deleteConfirmDialogChanged.emit()
 
+    def _clear_delete_confirm_state(self) -> None:
+        """Reset pending single-snapshot delete confirmation state."""
+        was_open = self._show_delete_confirm_dialog
+        self._show_delete_confirm_dialog = False
+        self._delete_target_id = ""
+        self._delete_target_description = ""
+        self._delete_target_created_at = ""
+        self._delete_target_file_count = 0
+        self._delete_target_size_kb = 0
+        if was_open:
+            self.deleteConfirmDialogChanged.emit()
+
     @Slot()
     def cancelDelete(self) -> None:
         """Cancel delete confirmation dialog."""
@@ -344,23 +359,50 @@ class BackupController(QObject):
         self.deleteConfirmDialogChanged.emit()
 
     @Slot(result=bool)
-    def confirmDelete(self) -> bool:
-        """Execute deletion of confirmed target snapshot."""
-        self._show_delete_confirm_dialog = False
-        self.deleteConfirmDialogChanged.emit()
+    def confirmDelete(self, expected_snap_id: str = "") -> bool:
+        """Execute deletion of confirmed target snapshot (single-use)."""
+        was_open = self._show_delete_confirm_dialog
+        target = self._delete_target_id.strip()
+        self._clear_delete_confirm_state()
 
-        if not self._delete_target_id:
-            self.snapshotOperationCompleted.emit("No snapshot specified for deletion.", False)
+        if not was_open or not target:
+            self.snapshotOperationCompleted.emit(
+                "Explicit confirmation required: request snapshot deletion before confirming.",
+                False,
+            )
             return False
 
-        target = self._delete_target_id
-        self._delete_target_id = ""
-        return self.deleteSnapshot(target)
+        if expected_snap_id and expected_snap_id.strip() != target:
+            self.snapshotOperationCompleted.emit(
+                f"Confirmation target mismatch: expected '{expected_snap_id}', pending was '{target}'.",
+                False,
+            )
+            return False
+
+        return self._execute_delete_snapshot(target)
 
     @Slot(str, result=bool)
-    def deleteSnapshot(self, snap_id: str) -> bool:
-        """Safely delete a snapshot, preserving consistent list ordering and selection state."""
-        target_id = snap_id.strip() if snap_id.strip() else self._selected_id
+    def deleteSnapshot(self, snap_id: str, confirmed: bool = False) -> bool:
+        """Direct snapshot deletion is disabled.
+
+        Call ``requestDeleteSnapshot()`` followed by ``confirmDelete()`` instead.
+        This method never executes deletion and never consumes pending confirmation state.
+        """
+        _ = (snap_id, confirmed)
+        self.snapshotOperationCompleted.emit(
+            "Direct snapshot deletion is disabled. Use requestDeleteSnapshot() followed by confirmDelete().",
+            False,
+        )
+        return False
+
+    def _execute_delete_snapshot(self, target_id: str) -> bool:
+        """Private: execute snapshot deletion after backend confirmation has been consumed."""
+        if get_config().safe_mode:
+            self.snapshotOperationCompleted.emit(
+                "Safe Mode active: deleting snapshots is blocked to preserve recovery points.",
+                False,
+            )
+            return False
         if not target_id:
             self.snapshotOperationCompleted.emit("No snapshot identifier provided.", False)
             return False
@@ -371,7 +413,8 @@ class BackupController(QObject):
             )
             return False
 
-        if target_id in self._protected_snapshot_ids:
+        protected = {p.strip() for p in self._protected_snapshot_ids if p.strip()}
+        if target_id in protected:
             self.snapshotOperationCompleted.emit(
                 f"Cannot delete snapshot '{target_id}': it is protected by an active transaction.",
                 False,
@@ -439,10 +482,83 @@ class BackupController(QObject):
         return True
 
     @Slot("QVariantList", result=bool)
-    def deleteMultipleSnapshots(self, snap_ids: List[str]) -> bool:
-        """Batch delete multiple snapshots safely."""
+    def requestDeleteMultipleSnapshots(self, snap_ids: List[str]) -> bool:
+        """Stage a batch of snapshot IDs for explicit deletion confirmation."""
+        if get_config().safe_mode:
+            self._pending_batch_delete_ids = []
+            self.snapshotOperationCompleted.emit(
+                "Safe Mode active: deleting snapshots is blocked to preserve recovery points.",
+                False,
+            )
+            return False
+
+        raw_list = list(snap_ids) if snap_ids else []
+        normalized = [s.strip() for s in raw_list if isinstance(s, str) and s.strip()]
+        if not normalized or len(normalized) != len(raw_list):
+            self._pending_batch_delete_ids = []
+            return False
+
+        self._pending_batch_delete_ids = normalized
+        return True
+
+    @Slot()
+    def cancelDeleteMultipleSnapshots(self) -> None:
+        """Clear pending batch deletion confirmation state."""
+        self._pending_batch_delete_ids = []
+
+    @Slot(result=bool)
+    def confirmDeleteMultipleSnapshots(
+        self, expected_snap_ids: Optional[List[str]] = None
+    ) -> bool:
+        """Execute a previously requested batch snapshot deletion (single-use)."""
+        pending = list(self._pending_batch_delete_ids)
+        self._pending_batch_delete_ids = []
+        if not pending:
+            self.snapshotOperationCompleted.emit(
+                "Explicit confirmation required: request batch snapshot deletion first.",
+                False,
+            )
+            return False
+        if expected_snap_ids is not None:
+            raw_expected = list(expected_snap_ids)
+            expected = [
+                s.strip() for s in raw_expected if isinstance(s, str) and s.strip()
+            ]
+            if len(expected) != len(raw_expected) or expected != pending:
+                self.snapshotOperationCompleted.emit(
+                    "Confirmation target mismatch: pending snapshot batch does not match expected list.",
+                    False,
+                )
+                return False
+        return self._execute_delete_multiple_snapshots(pending)
+
+    @Slot("QVariantList", result=bool)
+    def deleteMultipleSnapshots(self, snap_ids: List[str], confirmed: bool = False) -> bool:
+        """Direct batch snapshot deletion is disabled.
+
+        Call ``requestDeleteMultipleSnapshots()`` followed by
+        ``confirmDeleteMultipleSnapshots()`` instead. This method never executes
+        deletion and never consumes pending confirmation state.
+        """
+        _ = (snap_ids, confirmed)
+        self.snapshotOperationCompleted.emit(
+            "Direct batch snapshot deletion is disabled. Use requestDeleteMultipleSnapshots() followed by confirmDeleteMultipleSnapshots().",
+            False,
+        )
+        return False
+
+    def _execute_delete_multiple_snapshots(self, snap_ids: List[str]) -> bool:
+        """Private: execute batch snapshot deletion after backend confirmation is consumed."""
+        if get_config().safe_mode:
+            self.snapshotOperationCompleted.emit(
+                "Safe Mode active: deleting snapshots is blocked to preserve recovery points.",
+                False,
+            )
+            return False
+
         if not snap_ids:
-            return True
+            self.snapshotOperationCompleted.emit("No snapshots specified for deletion.", False)
+            return False
 
         if self._is_deleting or self._is_restoring:
             self.snapshotOperationCompleted.emit(
@@ -455,17 +571,21 @@ class BackupController(QObject):
 
         deleted_count = 0
         errors: List[str] = []
+        normalized_protected = {
+            p.strip() for p in self._protected_snapshot_ids if isinstance(p, str)
+        }
 
         try:
-            for sid in snap_ids:
+            for raw_sid in snap_ids:
+                sid = raw_sid.strip() if isinstance(raw_sid, str) else ""
                 if not self._manager.is_valid_snapshot_id(sid):
-                    errors.append(f"Invalid ID '{sid}'")
+                    errors.append(f"Invalid ID '{raw_sid}'")
                     continue
-                if sid in self._protected_snapshot_ids:
+                if sid in normalized_protected:
                     errors.append(f"'{sid}' is protected")
                     continue
                 ok, msg = self._manager.delete_snapshot(
-                    sid, protected_ids=self._protected_snapshot_ids
+                    sid, protected_ids=normalized_protected
                 )
                 if ok:
                     deleted_count += 1
@@ -479,10 +599,10 @@ class BackupController(QObject):
 
         if errors:
             self.snapshotOperationCompleted.emit(
-                f"Deleted {deleted_count} snapshots. Issues: {'; '.join(errors)}",
-                deleted_count > 0,
+                f"Deleted {deleted_count} of {len(snap_ids)} snapshots. Issues: {'; '.join(errors)}",
+                False,
             )
-            return deleted_count > 0
+            return False
         else:
             self.snapshotOperationCompleted.emit(
                 f"Successfully deleted {deleted_count} snapshots.", True
@@ -558,12 +678,29 @@ class BackupController(QObject):
                 False,
             )
             return False
-        return self.restoreSnapshot(target, force_safe_mode=None)
+        return self.restoreSnapshot(target, force_safe_mode=None, confirmed=True)
 
     @Slot(str, result=bool)
-    def restoreSnapshot(self, snap_id: str, force_safe_mode: Optional[bool] = None) -> bool:
+    def restoreSnapshot(
+        self,
+        snap_id: str,
+        force_safe_mode: Optional[bool] = None,
+        confirmed: bool = False,
+    ) -> bool:
         """Directly restore a snapshot within the transactional safety boundary."""
         config = get_config()
+        if force_safe_mode is False and config.safe_mode:
+            self.snapshotOperationCompleted.emit(
+                "Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                False,
+            )
+            return False
+        if not config.safe_mode and not confirmed:
+            self.snapshotOperationCompleted.emit(
+                "Explicit confirmation required to restore snapshot in Live Mode.",
+                False,
+            )
+            return False
         self._safety_engine.safe_mode = config.safe_mode
         self._is_restoring = True
         self.isRestoringChanged.emit()
@@ -574,7 +711,7 @@ class BackupController(QObject):
         try:
             res: TransactionResult = self._safety_engine.restore_snapshot_transactionally(
                 snap_id=snap_id,
-                confirmed=True,
+                confirmed=confirmed,
                 force_safe_mode=force_safe_mode,
             )
             self._is_restoring = False

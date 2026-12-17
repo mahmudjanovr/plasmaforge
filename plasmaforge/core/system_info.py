@@ -299,6 +299,27 @@ def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
     )
 
 
+def check_live_mode_readiness(info: Optional[SystemInfo] = None) -> tuple[bool, List[str]]:
+    """Run read-only preflight checks for enabling Live Mode.
+
+    Returns (is_ready, blocking_reasons). Never modifies KDE state.
+    """
+    s = info or get_system_info()
+    reasons: List[str] = []
+    if s.qt_version in {"Not installed", "Unknown", ""}:
+        reasons.append(f"PySide6/Qt GUI runtime: {s.qt_version or 'Not installed'} (GUI requires PySide6>=6.6.0).")
+    if not s.is_plasma_6:
+        reasons.append(f"KDE Plasma 6 not detected (found: {s.plasma_version}).")
+    if s.session_type != "wayland":
+        reasons.append(f"Wayland session required (detected: {s.session_type}).")
+    missing = s.missing_tools()
+    if missing:
+        reasons.append(f"Missing utilities: {', '.join(missing)}")
+    if not s.plasmashell_dbus_ready:
+        reasons.append("PlasmaShell D-Bus interface is not reachable from this environment.")
+    return (len(reasons) == 0), reasons
+
+
 def format_diagnostics_report(info: Optional[SystemInfo] = None) -> str:
     """Format a human-readable, non-destructive KDE Plasma 6 preflight diagnostics report."""
     s = info or get_system_info()
@@ -328,18 +349,13 @@ def format_diagnostics_report(info: Optional[SystemInfo] = None) -> str:
         status = "present" if present else "not found"
         lines.append(f"  - {fname:<42} : {status}")
 
-    missing = s.missing_tools()
-    qt_missing = s.qt_version in {"Not installed", "Unknown", ""}
+    ready, reasons = check_live_mode_readiness(s)
     lines.append("")
-    if not missing and not qt_missing and s.is_plasma_6 and s.session_type == "wayland" and s.plasmashell_dbus_ready:
+    if ready:
         lines.append("Readiness: READY for Live Mode KDE Plasma 6 Wayland validation.")
     else:
         lines.append("Readiness: SAFE MODE ONLY on this host (live KDE Plasma 6 Wayland prerequisites incomplete).")
-        if qt_missing:
-            lines.append(f"  PySide6/Qt GUI runtime: {s.qt_version or 'Not installed'} (GUI requires PySide6>=6.6.0).")
-        if missing:
-            lines.append(f"  Missing utilities: {', '.join(missing)}")
-        if not s.plasmashell_dbus_ready:
-            lines.append("  PlasmaShell D-Bus interface is not reachable from this environment.")
+        for reason in reasons:
+            lines.append(f"  {reason}")
 
     return "\n".join(lines)

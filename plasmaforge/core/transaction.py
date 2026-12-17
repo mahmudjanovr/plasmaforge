@@ -20,6 +20,8 @@ from plasmaforge.core.backup_manager import (
     SAFE_KDE_CONFIG_FILES,
     BackupManager,
     _compute_sha256,
+    _is_regular_file_no_follow,
+    _lstat_if_exists,
 )
 
 
@@ -96,12 +98,24 @@ class TransactionalSafetyEngine:
                 f"File '{clean_name}' is not in the allowed KDE configuration whitelist: {SAFE_KDE_CONFIG_FILES}",
             )
 
+        # Reject symlinks and non-regular files at the target path
+        raw_target = self.source_config_dir / clean_name
+        st = _lstat_if_exists(raw_target)
+        if st is not None:
+            import stat as _stat
+            if _stat.S_ISLNK(st.st_mode):
+                return False, f"Security violation: target '{clean_name}' is a symbolic link."
+            if not _stat.S_ISREG(st.st_mode):
+                return False, f"Security violation: target '{clean_name}' is not a regular file."
+
         # Check for path traversal
-        resolved = (self.source_config_dir / clean_name).resolve()
-        config_root = self.source_config_dir.resolve()
         try:
-            resolved.relative_to(config_root)
-        except ValueError:
+            resolved = raw_target.resolve()
+            config_root = self.source_config_dir.resolve()
+        except Exception as e:
+            return False, f"Failed to resolve target path '{clean_name}': {e}"
+
+        if not resolved.is_relative_to(config_root):
             return False, f"Path traversal detected: '{clean_name}' escapes configuration directory."
 
         return True, "Valid"
@@ -131,19 +145,54 @@ class TransactionalSafetyEngine:
     def _rollback(
         self, backup_id: str, affected_files: List[str]
     ) -> tuple[bool, str]:
-        """Restore previous configuration from a backup and verify integrity."""
-        ok, msg = self.backup_manager.restore_snapshot(backup_id, file_whitelist=affected_files)
-        if not ok:
-            return False, f"Snapshot restore failed: {msg}"
+        """Restore previous configuration from a verified backup and remove newly created files."""
+        valid_id, snap_root, id_err = self.backup_manager.get_snapshot_path(backup_id)
+        if not valid_id:
+            return False, f"Invalid rollback backup ID: {id_err}"
+
+        allowlisted = [f.strip() for f in affected_files if f and f.strip() in SAFE_KDE_CONFIG_FILES]
+        snap_files_dir = snap_root / "files"
+
+        files_in_snapshot = [f for f in allowlisted if _is_regular_file_no_follow(snap_files_dir / f)]
+        files_absent_in_snapshot = [f for f in allowlisted if not _is_regular_file_no_follow(snap_files_dir / f)]
+
+        if files_in_snapshot:
+            try:
+                ok, msg = self.backup_manager.restore_snapshot(
+                    backup_id, file_whitelist=files_in_snapshot
+                )
+            except Exception as e:
+                return False, f"Snapshot restore failed ({type(e).__name__}: {e})"
+            if not ok:
+                return False, f"Snapshot restore failed: {msg}"
 
         # Verify restored files match snapshot checksums
-        snap_dir = self.backup_manager.backup_root / backup_id / "files"
-        for fname in affected_files:
-            snap_file = snap_dir / fname
+        for fname in files_in_snapshot:
+            snap_file = snap_files_dir / fname
             live_file = self.source_config_dir / fname
-            if snap_file.is_file() and live_file.is_file():
+            if not _is_regular_file_no_follow(live_file):
+                return False, f"Post-rollback verification failed: '{fname}' is missing or invalid."
+            try:
                 if _compute_sha256(live_file) != _compute_sha256(snap_file):
                     return False, f"Post-rollback integrity mismatch on '{fname}'."
+            except Exception as e:
+                return False, f"Post-rollback verification error on '{fname}': {e}"
+
+        # Remove allowlisted files that did not exist before the operation started
+        config_root = self.source_config_dir.resolve()
+        for fname in files_absent_in_snapshot:
+            live_file = self.source_config_dir / fname
+            st = _lstat_if_exists(live_file)
+            if st is None:
+                continue
+            if not _is_regular_file_no_follow(live_file):
+                return False, f"Post-rollback cleanup refused: newly created '{fname}' is a symlink or non-regular file."
+            if not live_file.resolve().is_relative_to(config_root):
+                return False, f"Post-rollback cleanup refused: '{fname}' escapes config directory."
+            try:
+                live_file.unlink()
+            except Exception as e:
+                return False, f"Failed to remove newly created file '{fname}' during rollback: {e}"
 
         return True, "Rollback verified successfully."
 
@@ -154,7 +203,16 @@ class TransactionalSafetyEngine:
         force_safe_mode: Optional[bool] = None,
     ) -> TransactionResult:
         """Execute an operation within a transactional safety boundary."""
-        is_safe = self.safe_mode if force_safe_mode is None else force_safe_mode
+        if force_safe_mode is False and self.safe_mode:
+            return TransactionResult(
+                success=False,
+                state=TransactionState.ABORTED,
+                message="Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                operation_id=operation.id,
+                affected_files=operation.affected_files,
+                diff_preview=operation.diff_preview,
+            )
+        is_safe = self.safe_mode or (force_safe_mode is True)
 
         # 1. Validation
         valid, errors = self.validate_operation(operation)
@@ -331,10 +389,18 @@ class TransactionalSafetyEngine:
         force_safe_mode: Optional[bool] = None,
     ) -> TransactionResult:
         """Safely restore a snapshot with integrity verification, pre-restore backup, and post-restore validation."""
-        is_safe = self.safe_mode if force_safe_mode is None else force_safe_mode
         target_files = file_whitelist or list(SAFE_KDE_CONFIG_FILES)
+        if force_safe_mode is False and self.safe_mode:
+            return TransactionResult(
+                success=False,
+                state=TransactionState.ABORTED,
+                message="Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                operation_id=f"restore_{snap_id}",
+                affected_files=target_files,
+            )
+        is_safe = self.safe_mode or (force_safe_mode is True)
 
-        # 1. Validate target files are allowlisted
+        # 1. Validate target files are allowlisted and not symlinks
         for f in target_files:
             valid, err = self.validate_target_file(f)
             if not valid:
@@ -346,8 +412,17 @@ class TransactionalSafetyEngine:
                     affected_files=target_files,
                 )
 
-        # 2. Check snapshot exists and verify integrity before doing anything
-        snap_dir = self.backup_manager.backup_root / snap_id
+        # 2. Validate snapshot ID and verify integrity before doing anything
+        valid_id, snap_dir, id_err = self.backup_manager.get_snapshot_path(snap_id)
+        if not valid_id:
+            return TransactionResult(
+                success=False,
+                state=TransactionState.ABORTED,
+                message=f"Restore aborted: {id_err}",
+                operation_id=f"restore_{snap_id}",
+                affected_files=target_files,
+            )
+
         if not snap_dir.is_dir():
             return TransactionResult(
                 success=False,
@@ -357,7 +432,16 @@ class TransactionalSafetyEngine:
                 affected_files=target_files,
             )
 
-        valid_snap, snap_errors = self.backup_manager.verify_snapshot_integrity(snap_id)
+        try:
+            valid_snap, snap_errors = self.backup_manager.verify_snapshot_integrity(snap_id)
+        except Exception as e:
+            return TransactionResult(
+                success=False,
+                state=TransactionState.ABORTED,
+                message=f"Refusing restore: snapshot integrity check raised {type(e).__name__}: {e}.",
+                operation_id=f"restore_{snap_id}",
+                affected_files=target_files,
+            )
         if not valid_snap:
             return TransactionResult(
                 success=False,
@@ -369,8 +453,18 @@ class TransactionalSafetyEngine:
 
         # 3. Safe Mode check
         if is_safe:
-            diff_data = self.backup_manager.dry_run_diff(snap_id)
-            mod_count = diff_data.get("modified_files", 0)
+            try:
+                diff_data = self.backup_manager.dry_run_diff(snap_id)
+                mod_count = diff_data.get("modified_files", 0)
+            except Exception as e:
+                return TransactionResult(
+                    success=False,
+                    state=TransactionState.ABORTED,
+                    message=f"Safe Mode simulation failed ({type(e).__name__}: {e}). Live files were not modified.",
+                    operation_id=f"restore_{snap_id}",
+                    affected_files=target_files,
+                    is_dry_run=True,
+                )
             return TransactionResult(
                 success=True,
                 state=TransactionState.COMMITTED,
@@ -461,18 +555,21 @@ class TransactionalSafetyEngine:
         for fname in target_files:
             snap_file = snap_files_dir / fname
             live_file = self.source_config_dir / fname
-            if snap_file.is_file() and live_file.is_file():
-                try:
-                    mismatch = _compute_sha256(live_file) != _compute_sha256(snap_file)
-                    verify_err = (
-                        f"Post-restore verification failed on '{fname}'"
-                        if mismatch
-                        else ""
-                    )
-                except Exception as e:
-                    verify_err = (
-                        f"Post-restore verification error on '{fname}' ({type(e).__name__}: {e})"
-                    )
+            if _is_regular_file_no_follow(snap_file):
+                if not _is_regular_file_no_follow(live_file):
+                    verify_err = f"Post-restore verification failed on '{fname}' (destination file missing or invalid)"
+                else:
+                    try:
+                        mismatch = _compute_sha256(live_file) != _compute_sha256(snap_file)
+                        verify_err = (
+                            f"Post-restore verification failed on '{fname}'"
+                            if mismatch
+                            else ""
+                        )
+                    except Exception as e:
+                        verify_err = (
+                            f"Post-restore verification error on '{fname}' ({type(e).__name__}: {e})"
+                        )
 
                 if verify_err:
                     rb_ok, rb_msg = _run_pre_restore_rollback()

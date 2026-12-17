@@ -36,8 +36,22 @@ class WidgetPlacementResult:
 class KdeWidgetPlacer:
     """Manages adding and removing widgets on KDE Plasma 6 panels and desktop containments."""
 
-    def __init__(self, editor: Optional[KdePanelLiveEditor] = None) -> None:
+    def __init__(
+        self,
+        editor: Optional[KdePanelLiveEditor] = None,
+        safe_mode: Optional[bool] = None,
+    ) -> None:
         self.editor = editor or KdePanelLiveEditor()
+        self.safe_mode = safe_mode
+
+    def _is_safe_mode(self) -> bool:
+        if self.safe_mode is not None:
+            return bool(self.safe_mode)
+        editor_safe = getattr(self.editor, "safe_mode", None)
+        if isinstance(editor_safe, bool):
+            return editor_safe
+        from plasmaforge.core.config import get_config
+        return bool(get_config().safe_mode)
 
     def is_supported(self) -> bool:
         """Check if live D-Bus scripting is supported by the running session."""
@@ -163,6 +177,8 @@ class KdeWidgetPlacer:
         Returns:
             WidgetPlacementResult(success, created_applet_id, status_message)
         """
+        if self._is_safe_mode():
+            return WidgetPlacementResult(False, None, "Safe Mode active: live widget placement is blocked.")
         # 1. Validation
         if not plugin_id or not self.is_valid_plugin_id(plugin_id):
             return WidgetPlacementResult(False, None, f"Invalid widget plugin ID '{plugin_id}'. Potential script injection rejected.")
@@ -199,6 +215,8 @@ class KdeWidgetPlacer:
         is_desktop: bool = False,
     ) -> Tuple[bool, str]:
         """Remove a widget from a panel or desktop containment via live D-Bus scripting."""
+        if self._is_safe_mode():
+            return False, "Safe Mode active: live widget removal is blocked."
         try:
             cid_int = int(containment_id)
             aid_int = int(applet_id)
@@ -272,7 +290,7 @@ class KdeWidgetPlacer:
                 f"}}"
             )
 
-        ok, out, _ = self.editor.execute_script(script)
+        ok, out, _ = self.editor.execute_script(script, read_only=True)
         if not ok or not out:
             return []
 

@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 
 from plasmaforge.core.config import get_config
 from plasmaforge.core.global_theme_applier import (
@@ -105,7 +105,13 @@ class StoreController(QObject):
         self._current_diff_preview: str = ""
         self._is_applying: bool = False
 
-        # Threading infrastructure
+        # Threading infrastructure & concurrency lock.
+        # Qt thread-affinity assumption: StoreController lives on the GUI thread, so all
+        # QML-facing property mutations and signal emissions run on the GUI thread. Background
+        # workers deliver completion via QueuedConnection to @Slot handlers on the GUI thread.
+        # _op_lock protects check-and-set transitions of _is_applying and _is_downloading against
+        # concurrent non-GUI Python callers without ever being held across I/O or signal emits.
+        self._op_lock = threading.Lock()
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=3,
             thread_name_prefix="pf_store_",
@@ -121,8 +127,12 @@ class StoreController(QObject):
         self._signals.catalogLoaded.connect(self._on_catalog_loaded)
         self._signals.catalogError.connect(self._on_catalog_error)
         self._signals.downloadProgress.connect(self._on_download_progress)
-        self._signals.downloadCompleted.connect(self._on_download_completed)
-        self._signals.applyCompleted.connect(self._on_apply_completed)
+        self._signals.downloadCompleted.connect(
+            self._on_download_completed, Qt.ConnectionType.QueuedConnection
+        )
+        self._signals.applyCompleted.connect(
+            self._on_apply_completed, Qt.ConnectionType.QueuedConnection
+        )
 
     # ==========================================
     # Properties for QML
@@ -461,8 +471,18 @@ class StoreController(QObject):
     @Slot(str)
     def startInstallTheme(self, theme_id: str) -> None:
         """Start downloading and installing a theme asynchronously."""
-        if self._is_downloading:
-            self.operationCompleted.emit("Another download is currently in progress.", False)
+        with self._op_lock:
+            busy_applying = self._is_applying
+            busy_downloading = self._is_downloading
+        if busy_applying or busy_downloading:
+            if self._show_apply_dialog or self._confirm_theme_id:
+                self._clear_apply_confirmation()
+            msg = (
+                "Cannot install theme while a theme application is currently in progress."
+                if busy_applying
+                else "Another download is currently in progress."
+            )
+            self.operationCompleted.emit(msg, False)
             return
 
         target_item = next((item for item in self._catalog_items if item.id == theme_id), None)
@@ -483,7 +503,22 @@ class StoreController(QObject):
             self.operationCompleted.emit("No download package URL available for this theme.", False)
             return
 
-        self._is_downloading = True
+        with self._op_lock:
+            if self._is_applying or self._is_downloading:
+                conflict_msg = (
+                    "Cannot install theme while a theme application is currently in progress."
+                    if self._is_applying
+                    else "Another download is currently in progress."
+                )
+            else:
+                self._is_downloading = True
+                conflict_msg = ""
+        if conflict_msg:
+            if self._show_apply_dialog or self._confirm_theme_id:
+                self._clear_apply_confirmation()
+            self.operationCompleted.emit(conflict_msg, False)
+            return
+
         self._download_theme_id = theme_id
         self._download_percent = 0.0
         self._download_status = "Connecting to KDE Store CDN..."
@@ -493,22 +528,40 @@ class StoreController(QObject):
             self._signals.downloadProgress.emit(b_read, b_total, pct, msg)
 
         def worker() -> None:
-            ok, msg, installed_info = self._installer.download_and_install(
-                download_url=dl_url,
-                expected_md5=dl_md5,
-                theme_id=theme_id,
-                progress_callback=progress_cb,
-            )
-            self._signals.downloadCompleted.emit(ok, msg, theme_id)
+            try:
+                ok, msg, _installed_info = self._installer.download_and_install(
+                    download_url=dl_url,
+                    expected_md5=dl_md5,
+                    theme_id=theme_id,
+                    progress_callback=progress_cb,
+                )
+                success = bool(ok)
+                message = str(msg)
+            except Exception as e:
+                success = False
+                message = f"Unexpected error while installing theme '{theme_id}': {type(e).__name__}: {e}"
+            self._signals.downloadCompleted.emit(success, message, theme_id)
 
-        self._executor.submit(worker)
+        try:
+            self._executor.submit(worker)
+        except Exception as e:
+            err_msg = f"Failed to schedule theme installation for '{theme_id}': {type(e).__name__}: {e}"
+            with self._op_lock:
+                self._is_downloading = False
+            self._download_theme_id = ""
+            self._download_percent = 0.0
+            self._download_status = err_msg
+            self.downloadProgressChanged.emit()
+            self.operationCompleted.emit(err_msg, False)
 
     @Slot()
     def cancelDownload(self) -> None:
         """Cancel ongoing download immediately."""
-        if self._is_downloading:
-            self._downloader.cancel()
+        with self._op_lock:
+            was_downloading = self._is_downloading
             self._is_downloading = False
+        if was_downloading:
+            self._downloader.cancel()
             self._download_status = "Download cancelled."
             self.downloadProgressChanged.emit()
             self.operationCompleted.emit("Theme download cancelled.", False)
@@ -519,9 +572,11 @@ class StoreController(QObject):
         self._download_status = msg
         self.downloadProgressChanged.emit()
 
+    @Slot(bool, str, str)
     def _on_download_completed(self, success: bool, message: str, theme_id: str) -> None:
         """Handle download and installation finish on the GUI thread."""
-        self._is_downloading = False
+        with self._op_lock:
+            self._is_downloading = False
         self._download_theme_id = ""
         self._download_percent = 100.0 if success else 0.0
         self._download_status = message
@@ -540,6 +595,19 @@ class StoreController(QObject):
     @Slot(str)
     def uninstallTheme(self, theme_id: str) -> None:
         """Safely uninstall a user-installed Look and Feel theme."""
+        with self._op_lock:
+            busy_applying = self._is_applying
+            busy_downloading = self._is_downloading
+        if busy_applying or busy_downloading:
+            if self._show_apply_dialog or self._confirm_theme_id:
+                self._clear_apply_confirmation()
+            msg = (
+                "Cannot uninstall theme while a theme application is currently in progress."
+                if busy_applying
+                else "Cannot uninstall theme while a download is currently in progress."
+            )
+            self.operationCompleted.emit(msg, False)
+            return
         ok, msg = self._installer.uninstall_theme(theme_id)
         self.operationCompleted.emit(msg, ok)
         if ok:
@@ -548,12 +616,37 @@ class StoreController(QObject):
     # ==========================================
     # Transactional Application Workflow
     # ==========================================
+    def _clear_apply_confirmation(self) -> None:
+        """Reset pending theme apply confirmation dialog state."""
+        self._show_apply_dialog = False
+        self._confirm_theme_id = ""
+        self._confirm_theme_name = ""
+        self._confirm_affected_files = []
+        self._confirm_warnings = []
+        self._confirm_dependencies = []
+        self._current_diff_preview = ""
+        self.applyDialogStateChanged.emit()
+
     @Slot(str)
     def requestApplyTheme(self, theme_id: str) -> None:
         """Inspect target theme and open explicit confirmation dialog with impact analysis and diff."""
+        with self._op_lock:
+            busy_applying = self._is_applying
+            busy_downloading = self._is_downloading
+        if busy_applying or busy_downloading:
+            self._clear_apply_confirmation()
+            msg = (
+                "Another theme application is already in progress."
+                if busy_applying
+                else "Cannot apply theme while a download is currently in progress."
+            )
+            self.operationCompleted.emit(msg, False)
+            return
+
         # Find installed theme
         inst = self._find_installed_by_id_or_name(theme_id)
         if not inst:
+            self._clear_apply_confirmation()
             self.operationCompleted.emit(
                 f"Global Theme '{theme_id}' must be installed before applying.",
                 False,
@@ -576,24 +669,50 @@ class StoreController(QObject):
     @Slot()
     def cancelApplyTheme(self) -> None:
         """Dismiss application confirmation dialog."""
-        self._show_apply_dialog = False
-        self._confirm_theme_id = ""
-        self._confirm_theme_name = ""
-        self._confirm_affected_files = []
-        self._confirm_warnings = []
-        self._confirm_dependencies = []
-        self._current_diff_preview = ""
-        self.applyDialogStateChanged.emit()
+        self._clear_apply_confirmation()
 
-    @Slot()
-    def confirmApplyTheme(self) -> None:
-        """Execute transactional application of confirmed theme."""
-        theme_id = self._confirm_theme_id
-        if not theme_id:
-            return
+    @Slot(result=bool)
+    def confirmApplyTheme(self, expected_theme_id: str = "") -> bool:
+        """Execute transactional application only for an active, pending confirmation request."""
+        with self._op_lock:
+            if self._is_applying or self._is_downloading:
+                busy_msg = (
+                    "Another theme application is already in progress."
+                    if self._is_applying
+                    else "Cannot apply theme while a download is currently in progress."
+                )
+                was_open = False
+                theme_id = ""
+            else:
+                busy_msg = ""
+                was_open = self._show_apply_dialog
+                theme_id = self._confirm_theme_id
+                if was_open and theme_id and (
+                    not expected_theme_id or expected_theme_id.strip() == theme_id
+                ):
+                    self._is_applying = True
 
-        self._show_apply_dialog = False
-        self._is_applying = True
+        # Consume or clear confirmation state immediately (single-use)
+        self._clear_apply_confirmation()
+
+        if busy_msg:
+            self.operationCompleted.emit(busy_msg, False)
+            return False
+
+        if not was_open or not theme_id:
+            self.operationCompleted.emit(
+                "Explicit confirmation required: request theme application before confirming.",
+                False,
+            )
+            return False
+
+        if expected_theme_id and expected_theme_id.strip() != theme_id:
+            self.operationCompleted.emit(
+                f"Confirmation target mismatch: expected '{expected_theme_id}', pending was '{theme_id}'.",
+                False,
+            )
+            return False
+
         self.applyDialogStateChanged.emit()
 
         # Update latest safe mode setting
@@ -601,19 +720,39 @@ class StoreController(QObject):
         self._applier.safe_mode = config.safe_mode
 
         def worker() -> None:
-            res: GlobalThemeApplyResult = self._applier.apply_theme(theme_id)
+            try:
+                res: GlobalThemeApplyResult = self._applier.apply_theme(theme_id)
+                success = bool(res.success)
+                message = str(res.message)
+                is_dry_run = bool(res.is_dry_run)
+            except Exception as e:
+                success = False
+                message = f"Unexpected error while applying theme '{theme_id}': {type(e).__name__}: {e}"
+                is_dry_run = False
             self._signals.applyCompleted.emit(
-                res.success,
-                res.message,
-                res.is_dry_run,
+                success,
+                message,
+                is_dry_run,
                 theme_id,
             )
 
-        self._executor.submit(worker)
+        try:
+            self._executor.submit(worker)
+        except Exception as e:
+            err_msg = f"Failed to schedule theme application for '{theme_id}': {type(e).__name__}: {e}"
+            with self._op_lock:
+                self._is_applying = False
+            self.applyDialogStateChanged.emit()
+            self.applyFinished.emit(False, err_msg, False)
+            self.operationCompleted.emit(err_msg, False)
+            return False
+        return True
 
+    @Slot(bool, str, bool, str)
     def _on_apply_completed(self, success: bool, message: str, is_dry_run: bool, theme_id: str) -> None:
         """Handle application finish on the GUI thread."""
-        self._is_applying = False
+        with self._op_lock:
+            self._is_applying = False
         self._confirm_theme_id = ""
         self.applyDialogStateChanged.emit()
 

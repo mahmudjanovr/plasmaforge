@@ -233,7 +233,14 @@ class KdeColorSchemeApplier:
         force_safe_mode: Optional[bool] = None,
     ) -> ApplyResult:
         """Apply color scheme using the shared transactional safety workflow."""
-        is_safe = self.safe_mode if force_safe_mode is None else force_safe_mode
+        if force_safe_mode is False and self.safe_mode:
+            return ApplyResult(
+                success=False,
+                message="Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                scheme_id=scheme_id,
+                is_dry_run=False,
+            )
+        is_safe = self.safe_mode or (force_safe_mode is True)
 
         # 1. Validation of scheme definition
         valid, file_path, error_msg = self.validate_scheme(scheme_id)

@@ -371,9 +371,13 @@ class DesktopLayoutApplier:
             )
 
             dbus_status = (
-                "Supported (org.kde.PlasmaShell evaluateScript)"
-                if self.live_editor.is_live_dbus_supported()
-                else "Unavailable (deferred to session reload)"
+                "Skipped in Safe Mode (simulation only)"
+                if self.safe_mode
+                else (
+                    "Supported (org.kde.PlasmaShell evaluateScript)"
+                    if self.live_editor.is_live_dbus_supported()
+                    else "Unavailable (deferred to session reload)"
+                )
             )
 
             header = [
@@ -409,15 +413,25 @@ class DesktopLayoutApplier:
                 affected_files=["plasma-org.kde.plasma.desktop-appletsrc"],
             )
 
-        is_safe = self.safe_mode if force_safe_mode is None else force_safe_mode
+        if force_safe_mode is False and self.safe_mode:
+            return TransactionResult(
+                success=False,
+                state=TransactionState.ABORTED,
+                message="Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                operation_id=f"apply_layout_{target_layout.id}",
+                affected_files=["plasma-org.kde.plasma.desktop-appletsrc"],
+            )
+        is_safe = self.safe_mode or (force_safe_mode is True)
         config_file = self.source_config_dir / "plasma-org.kde.plasma.desktop-appletsrc"
         diff_text = self.generate_diff_preview(target_layout)
 
         live_revert_states: Dict[str, Dict[str, Any]] = {}
         applied_live_containments: List[str] = []
         live_added_widgets: List[Tuple[str, int, str]] = []
+        live_rollback_authorized = False
 
         def apply_step() -> tuple[bool, str]:
+            nonlocal live_rollback_authorized
             try:
                 parser = configparser.ConfigParser(interpolation=None)
                 parser.optionxform = str
@@ -456,52 +470,70 @@ class DesktopLayoutApplier:
                     parser.set(sec, "visibility", str(vis))
                     parser.set(sec, "thickness", str(target_layout.dock.thickness))
 
-                config_file.parent.mkdir(parents=True, exist_ok=True)
-                with open(config_file, "w", encoding="utf-8") as f:
-                    parser.write(f, space_around_delimiters=False)
+                from plasmaforge.core.backup_manager import atomic_write_text
+
+                buf = io.StringIO()
+                parser.write(buf, space_around_delimiters=False)
+                atomic_write_text(config_file, buf.getvalue(), encoding="utf-8")
 
                 # Live D-Bus apply (if supported and not in safe mode)
                 if not is_safe and self.live_editor.is_live_dbus_supported():
-                    panels_to_edit: List[PanelConfig] = []
-                    if target_layout.top_panel.containment_id and target_layout.top_panel.position != "none":
-                        panels_to_edit.append(target_layout.top_panel)
-                    if target_layout.dock.containment_id and target_layout.dock.position != "none":
-                        panels_to_edit.append(target_layout.dock)
+                    has_editor_sm = hasattr(self.live_editor, "safe_mode")
+                    has_placer_sm = hasattr(self.widget_placer, "safe_mode")
+                    prev_editor_sm = getattr(self.live_editor, "safe_mode", None)
+                    prev_placer_sm = getattr(self.widget_placer, "safe_mode", None)
+                    try:
+                        if has_editor_sm:
+                            self.live_editor.safe_mode = False
+                        if has_placer_sm:
+                            self.widget_placer.safe_mode = False
+                        panels_to_edit: List[PanelConfig] = []
+                        if target_layout.top_panel.containment_id and target_layout.top_panel.position != "none":
+                            panels_to_edit.append(target_layout.top_panel)
+                        if target_layout.dock.containment_id and target_layout.dock.position != "none":
+                            panels_to_edit.append(target_layout.dock)
 
-                    for p_cfg in panels_to_edit:
-                        cid = p_cfg.containment_id
-                        assert cid is not None
-                        ok_live, audit, msg = self.live_editor.apply_panel_properties(
-                            containment_id=cid,
-                            location=p_cfg.position,
-                            height=p_cfg.thickness,
-                            visibility=p_cfg.visibility,
-                        )
-                        if ok_live:
-                            if "previous" in audit:
-                                live_revert_states[cid] = audit["previous"]
-                            applied_live_containments.append(cid)
-                        else:
-                            return False, f"Live application failed on panel #{cid}: {msg}"
+                        for p_cfg in panels_to_edit:
+                            cid = p_cfg.containment_id
+                            assert cid is not None
+                            ok_live, audit, msg = self.live_editor.apply_panel_properties(
+                                containment_id=cid,
+                                location=p_cfg.position,
+                                height=p_cfg.thickness,
+                                visibility=p_cfg.visibility,
+                            )
+                            if ok_live:
+                                if "previous" in audit:
+                                    live_revert_states[cid] = audit["previous"]
+                                    live_rollback_authorized = True
+                                applied_live_containments.append(cid)
+                            else:
+                                return False, f"Live application failed on panel #{cid}: {msg}"
 
-                        # Check for staged widget additions
-                        if p_cfg.applets and self.widget_placer.is_supported():
-                            live_ws = self.widget_placer.get_containment_widgets(cid)
-                            live_types = {w.get("type", "").replace("org.kde.plasma.", "").replace("org.kde.", "") for w in live_ws}
-                            for applet in p_cfg.applets:
-                                a_clean = applet.replace("org.kde.plasma.", "").replace("org.kde.", "")
-                                if a_clean not in live_types:
-                                    ok_w, new_aid, w_msg = self.widget_placer.add_widget(cid, applet)
-                                    if not ok_w:
-                                        return False, f"Failed to place widget '{applet}' on panel #{cid}: {w_msg}"
-                                    if new_aid:
-                                        live_added_widgets.append((cid, new_aid, applet))
+                            # Check for staged widget additions
+                            if p_cfg.applets and self.widget_placer.is_supported():
+                                live_ws = self.widget_placer.get_containment_widgets(cid)
+                                live_types = {w.get("type", "").replace("org.kde.plasma.", "").replace("org.kde.", "") for w in live_ws}
+                                for applet in p_cfg.applets:
+                                    a_clean = applet.replace("org.kde.plasma.", "").replace("org.kde.", "")
+                                    if a_clean not in live_types:
+                                        ok_w, new_aid, w_msg = self.widget_placer.add_widget(cid, applet)
+                                        if not ok_w:
+                                            return False, f"Failed to place widget '{applet}' on panel #{cid}: {w_msg}"
+                                        if new_aid:
+                                            live_added_widgets.append((cid, new_aid, applet))
+                                            live_rollback_authorized = True
 
-                    if applied_live_containments or live_added_widgets:
-                        return (
-                            True,
-                            f"Applied live via D-Bus and saved to disk (panels: {', '.join(applied_live_containments)}, added widgets: {len(live_added_widgets)}).",
-                        )
+                        if applied_live_containments or live_added_widgets:
+                            return (
+                                True,
+                                f"Applied live via D-Bus and saved to disk (panels: {', '.join(applied_live_containments)}, added widgets: {len(live_added_widgets)}).",
+                            )
+                    finally:
+                        if has_editor_sm:
+                            self.live_editor.safe_mode = prev_editor_sm
+                        if has_placer_sm:
+                            self.widget_placer.safe_mode = prev_placer_sm
 
                 return (
                     True,
@@ -572,12 +604,77 @@ class DesktopLayoutApplier:
         )
 
         # On failure, revert live D-Bus state and remove added widgets if any were modified live
-        if not res.success:
+        if (
+            not res.success
+            and not is_safe
+            and live_rollback_authorized
+            and (live_revert_states or live_added_widgets)
+        ):
+            live_rollback_authorized = False  # single-use for this transaction
+            rollback_errors: List[str] = []
+
             if live_revert_states:
-                for cid, prev_state in live_revert_states.items():
-                    self.live_editor.revert_panel_properties(cid, prev_state)
+                has_editor_sm = hasattr(self.live_editor, "safe_mode")
+                prev_editor_sm = getattr(self.live_editor, "safe_mode", None)
+                try:
+                    if has_editor_sm:
+                        self.live_editor.safe_mode = False
+                    for cid, prev_state in live_revert_states.items():
+                        try:
+                            rv = self.live_editor.revert_panel_properties(cid, prev_state)
+                            if isinstance(rv, tuple) and len(rv) == 2:
+                                ok_rev, rev_msg = bool(rv[0]), str(rv[1])
+                            else:
+                                ok_rev, rev_msg = bool(rv), str(rv)
+                            if not ok_rev:
+                                rollback_errors.append(f"panel #{cid}: {rev_msg}")
+                        except Exception as e:
+                            rollback_errors.append(f"panel #{cid}: {e}")
+                finally:
+                    if has_editor_sm:
+                        self.live_editor.safe_mode = prev_editor_sm
+
             if live_added_widgets:
-                for cid, aid, _ in live_added_widgets:
-                    self.widget_placer.remove_widget(cid, aid)
+                has_placer_sm = hasattr(self.widget_placer, "safe_mode")
+                prev_placer_sm = getattr(self.widget_placer, "safe_mode", None)
+                try:
+                    if has_placer_sm:
+                        self.widget_placer.safe_mode = False
+                    for cid, aid, plugin_id in reversed(live_added_widgets):
+                        try:
+                            rv = self.widget_placer.remove_widget(cid, aid)
+                            if isinstance(rv, tuple) and len(rv) == 2:
+                                ok_rem, rem_msg = bool(rv[0]), str(rv[1])
+                            else:
+                                ok_rem, rem_msg = bool(rv), str(rv)
+                            if not ok_rem:
+                                rollback_errors.append(
+                                    f"widget '{plugin_id}' (id={aid}) on panel #{cid}: {rem_msg}"
+                                )
+                        except Exception as e:
+                            rollback_errors.append(
+                                f"widget '{plugin_id}' (id={aid}) on panel #{cid}: {e}"
+                            )
+                finally:
+                    if has_placer_sm:
+                        self.widget_placer.safe_mode = prev_placer_sm
+
+            if rollback_errors:
+                rb_detail = "; ".join(rollback_errors)
+                combined_rb_err = (
+                    f"{res.rollback_error}; {rb_detail}" if res.rollback_error else rb_detail
+                )
+                res = TransactionResult(
+                    success=False,
+                    state=TransactionState.ROLLBACK_FAILED,
+                    message=f"{res.message} Live D-Bus rollback failed: {rb_detail}",
+                    operation_id=res.operation_id,
+                    affected_files=list(res.affected_files),
+                    backup_id=res.backup_id,
+                    rolled_back=False,
+                    rollback_error=combined_rb_err,
+                    is_dry_run=res.is_dry_run,
+                    diff_preview=res.diff_preview,
+                )
 
         return res

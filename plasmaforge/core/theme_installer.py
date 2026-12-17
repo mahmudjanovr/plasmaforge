@@ -316,11 +316,19 @@ class ThemeInstaller:
         user_install_dir: Optional[Path] = None,
         downloader: Optional[ThemeDownloader] = None,
         inspector: Optional[ThemePackageInspector] = None,
+        safe_mode: Optional[bool] = None,
     ) -> None:
         xdg_data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
         self.user_install_dir = user_install_dir or (xdg_data_home / "plasma" / "look-and-feel")
         self.downloader = downloader or ThemeDownloader()
         self.inspector = inspector or ThemePackageInspector(user_dir=self.user_install_dir)
+        self.safe_mode = safe_mode
+
+    def _is_safe_mode_blocked(self) -> bool:
+        if self.safe_mode is not None:
+            return bool(self.safe_mode)
+        from plasmaforge.core.config import get_config
+        return bool(get_config().safe_mode)
 
     def validate_archive_member(self, member_name: str, dest_dir: Path) -> None:
         """Ensure an archive member path is strictly safe against path traversal."""
@@ -487,6 +495,10 @@ class ThemeInstaller:
         force_overwrite: bool = True,
     ) -> Tuple[bool, str, Optional[InstalledThemeInfo]]:
         """Validate archive and atomically install Look and Feel package with automatic rollback."""
+        if self._is_safe_mode_blocked():
+            return False, "Safe Mode active: installing themes into user KDE directory is blocked.", None
+        if self.user_install_dir.is_symlink():
+            return False, f"Security violation: install directory '{self.user_install_dir}' is a symbolic link.", None
         with tempfile.TemporaryDirectory(prefix="plasmaforge_extract_") as extract_temp:
             ext_path = Path(extract_temp)
             try:
@@ -506,8 +518,16 @@ class ThemeInstaller:
             if not target_id or not SAFE_PACKAGE_ID_PATTERN.match(target_id):
                 return False, f"Unacceptable theme package ID: '{target_id}'", None
 
+            import stat as _stat
+
             target_dir = self.user_install_dir / target_id
-            if target_dir.exists() and not force_overwrite:
+            try:
+                target_st = os.lstat(target_dir)
+                if _stat.S_ISLNK(target_st.st_mode):
+                    return False, f"Security violation: target path '{target_dir}' is a symbolic link.", None
+            except FileNotFoundError:
+                target_st = None
+            if target_st is not None and not force_overwrite:
                 return False, f"Theme '{target_id}' is already installed.", None
 
             # Atomic staging + rollback-protected swap
@@ -516,8 +536,13 @@ class ThemeInstaller:
             staging_dir = self.user_install_dir / f".staging_{target_id}_{nonce}"
             backup_dir = self.user_install_dir / f".backup_{target_id}_{nonce}"
             had_existing = False
+            swapped = False
 
             try:
+                if staging_dir.is_symlink():
+                    raise ThemeSecurityViolationError(
+                        f"Staging path '{staging_dir}' is a symbolic link."
+                    )
                 if staging_dir.exists():
                     shutil.rmtree(staging_dir)
                 shutil.copytree(pkg_dir, staging_dir)
@@ -529,6 +554,10 @@ class ThemeInstaller:
 
                 # Back up existing installation before replacing
                 if target_dir.exists():
+                    if backup_dir.is_symlink():
+                        raise ThemeSecurityViolationError(
+                            f"Backup path '{backup_dir}' is a symbolic link."
+                        )
                     if backup_dir.exists():
                         shutil.rmtree(backup_dir)
                     target_dir.rename(backup_dir)
@@ -536,6 +565,7 @@ class ThemeInstaller:
 
                 # Atomic swap into final target
                 staging_dir.rename(target_dir)
+                swapped = True
 
                 # Post-install verification on final target
                 meta = self.inspector.inspect_package_directory(target_dir, is_user=True)
@@ -545,24 +575,47 @@ class ThemeInstaller:
                     )
 
                 # Clean up backup on verified success
-                if had_existing and backup_dir.exists():
+                if had_existing and backup_dir.exists() and not backup_dir.is_symlink():
                     shutil.rmtree(backup_dir, ignore_errors=True)
 
                 return True, f"Successfully installed Global Theme '{meta.name}' ({meta.id}).", meta
 
             except Exception as e:
                 # Roll back any partial installation and restore previous version if present
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
-                if target_dir.exists():
-                    shutil.rmtree(target_dir, ignore_errors=True)
-                rolled_back_note = ""
-                if had_existing and backup_dir.exists():
+                rollback_errors: List[str] = []
+                if staging_dir.exists() and not staging_dir.is_symlink():
                     try:
-                        backup_dir.rename(target_dir)
-                        rolled_back_note = " Previous theme installation was automatically restored."
-                    except Exception:
-                        rolled_back_note = " Warning: rollback of previous theme installation failed."
+                        shutil.rmtree(staging_dir)
+                    except Exception as rb_e:
+                        rollback_errors.append(f"failed to remove staging directory: {rb_e}")
+
+                # Never delete the original target unless this operation actually installed into it
+                if swapped and target_dir.exists() and not target_dir.is_symlink():
+                    try:
+                        shutil.rmtree(target_dir)
+                    except Exception as rb_e:
+                        rollback_errors.append(f"failed to remove partial installation: {rb_e}")
+
+                rolled_back_note = ""
+                if had_existing:
+                    if backup_dir.exists() and not backup_dir.is_symlink():
+                        if not target_dir.exists() and not target_dir.is_symlink():
+                            try:
+                                backup_dir.rename(target_dir)
+                                rolled_back_note = " Previous theme installation was automatically restored."
+                            except Exception as rb_e:
+                                rollback_errors.append(f"failed to restore previous theme: {rb_e}")
+                        else:
+                            rollback_errors.append(
+                                "target directory still exists; cannot restore previous theme safely"
+                            )
+                    else:
+                        rollback_errors.append(
+                            "backup directory missing or is a symbolic link; cannot restore previous theme"
+                        )
+
+                if rollback_errors:
+                    rolled_back_note = f" ROLLBACK FAILED: {'; '.join(rollback_errors)}."
                 return False, f"Installation failed: {e}.{rolled_back_note}", None
 
     def download_and_install(
@@ -573,6 +626,8 @@ class ThemeInstaller:
         progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
     ) -> Tuple[bool, str, Optional[InstalledThemeInfo]]:
         """Full safe workflow: download, verify hash, validate archive, and install."""
+        if self._is_safe_mode_blocked():
+            return False, "Safe Mode active: downloading and installing themes is blocked.", None
         with tempfile.TemporaryDirectory(prefix="plasmaforge_dl_") as dl_temp:
             archive_file = Path(dl_temp) / "package_download.archive"
             try:
@@ -596,10 +651,14 @@ class ThemeInstaller:
 
     def uninstall_theme(self, theme_id: str) -> Tuple[bool, str]:
         """Safely remove a user-installed Look and Feel theme package."""
+        if self._is_safe_mode_blocked():
+            return False, "Safe Mode active: uninstalling themes from user KDE directory is blocked."
         if not theme_id or not SAFE_PACKAGE_ID_PATTERN.match(theme_id):
             return False, f"Invalid theme identifier: '{theme_id}'"
 
         target_dir = self.user_install_dir / theme_id
+        if target_dir.is_symlink():
+            return False, f"Security violation: theme path '{target_dir}' is a symbolic link."
         if not target_dir.exists():
             return False, f"Theme '{theme_id}' is not installed in user look-and-feel directory."
 

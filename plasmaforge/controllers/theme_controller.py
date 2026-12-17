@@ -225,10 +225,14 @@ class ThemeController(QObject):
     def requestApplySelected(self) -> None:
         """Open the apply confirmation dialog identifying target scheme and intended changes."""
         cur = self.selectedScheme
-        if not cur:
+        if not cur or not str(cur.get("id", "")).strip():
+            self._confirm_scheme_id = ""
+            self._confirm_scheme_name = ""
+            self._show_confirm_dialog = False
+            self.confirmDialogVisibilityChanged.emit(False)
             return
         self._confirm_scheme_name = str(cur.get("name", "Unknown"))
-        self._confirm_scheme_id = str(cur.get("id", ""))
+        self._confirm_scheme_id = str(cur.get("id", "")).strip()
         self._current_diff_preview = self._applier.generate_diff_preview(self._confirm_scheme_id)
         self._show_confirm_dialog = True
         self.confirmDialogVisibilityChanged.emit(True)
@@ -236,24 +240,40 @@ class ThemeController(QObject):
 
     @Slot()
     def cancelApply(self) -> None:
-        """Cancel confirmation dialog."""
+        """Cancel confirmation dialog and clear pending confirmation state."""
         self._show_confirm_dialog = False
+        self._confirm_scheme_id = ""
+        self._confirm_scheme_name = ""
         self.confirmDialogVisibilityChanged.emit(False)
 
-    @Slot()
-    def confirmApplySelected(self) -> None:
-        """Execute color scheme application with backup and safety checks."""
-        self._show_confirm_dialog = False
-        self.confirmDialogVisibilityChanged.emit(False)
+    @Slot(result=bool)
+    def confirmApplySelected(self, expected_scheme_id: str = "") -> bool:
+        """Execute color scheme application only for an active, pending confirmation request."""
+        if not self._show_confirm_dialog or not self._confirm_scheme_id:
+            self._show_confirm_dialog = False
+            self._confirm_scheme_id = ""
+            self._confirm_scheme_name = ""
+            self.applyFinished.emit(
+                False,
+                "Explicit confirmation required: request scheme application before confirming.",
+                False,
+            )
+            return False
 
         scheme_id = self._confirm_scheme_id
-        if not scheme_id:
-            cur = self.selectedScheme
-            scheme_id = str(cur.get("id", ""))
+        # Consume confirmation state immediately (single-use)
+        self._show_confirm_dialog = False
+        self._confirm_scheme_id = ""
+        self._confirm_scheme_name = ""
+        self.confirmDialogVisibilityChanged.emit(False)
 
-        if not scheme_id:
-            self.applyFinished.emit(False, "No scheme selected for application.", False)
-            return
+        if expected_scheme_id and expected_scheme_id.strip() != scheme_id:
+            self.applyFinished.emit(
+                False,
+                f"Confirmation target mismatch: expected '{expected_scheme_id}', pending was '{scheme_id}'.",
+                False,
+            )
+            return False
 
         self._is_applying = True
 
@@ -280,6 +300,7 @@ class ThemeController(QObject):
             self.refresh()
 
         self.applyFinished.emit(result.success, result.message, result.is_dry_run)
+        return result.success
 
     @Slot()
     def restorePreviousScheme(self) -> None:

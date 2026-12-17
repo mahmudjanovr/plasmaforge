@@ -43,6 +43,8 @@ class AppConfig:
     def __post_init__(self) -> None:
         if not self.backup_dir:
             self.backup_dir = str(get_default_backup_dir())
+        if self.safe_mode:
+            self.dry_run = True
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

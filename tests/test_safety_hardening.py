@@ -421,7 +421,8 @@ def test_color_scheme_already_active_message_includes_safe_mode_when_safe(tmp_pa
     assert "Safe Mode active" in res_safe.message
     assert "already set as the active theme" in res_safe.message
 
-    res_live = applier.apply_scheme("BreezeDark", force_safe_mode=False)
+    applier.safe_mode = False
+    res_live = applier.apply_scheme("BreezeDark")
     assert res_live.success is True
     assert res_live.is_dry_run is False
     assert "Safe Mode" not in res_live.message

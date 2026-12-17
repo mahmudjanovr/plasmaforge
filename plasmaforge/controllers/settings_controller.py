@@ -13,23 +13,109 @@ class SettingsController(QObject):
     settingsChanged = Signal()
     safeModeChanged = Signal()
     saveNotification = Signal(str, bool)
+    liveModeConfirmDialogChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._config: AppConfig = get_config()
+        self._show_live_mode_confirm_dialog = False
+        self._live_mode_readiness_issues: list[str] = []
+
+    @Property(bool, notify=liveModeConfirmDialogChanged)
+    def showLiveModeConfirmDialog(self) -> bool:
+        return self._show_live_mode_confirm_dialog
+
+    @Property(list, notify=liveModeConfirmDialogChanged)
+    def liveModeReadinessIssues(self) -> list[str]:
+        return list(self._live_mode_readiness_issues)
+
+    @Slot()
+    def requestEnableLiveMode(self) -> None:
+        """Run read-only readiness preflight and open explicit confirmation dialog for Live Mode."""
+        if not self._config.safe_mode:
+            return
+        from plasmaforge.core.system_info import check_live_mode_readiness
+
+        ready, reasons = check_live_mode_readiness()
+        self._live_mode_readiness_issues = reasons
+        if not ready:
+            self._show_live_mode_confirm_dialog = False
+            self.liveModeConfirmDialogChanged.emit()
+            self.saveNotification.emit(
+                f"Cannot enable Live Mode: {'; '.join(reasons)}",
+                False,
+            )
+            return
+
+        self._show_live_mode_confirm_dialog = True
+        self.liveModeConfirmDialogChanged.emit()
+
+    @Slot(result=bool)
+    def confirmEnableLiveMode(self) -> bool:
+        """Explicitly confirm switching from Safe Mode to Live Mode after readiness passes."""
+        if not self._show_live_mode_confirm_dialog:
+            self.saveNotification.emit(
+                "Explicit confirmation required: request Live Mode activation first.",
+                False,
+            )
+            return False
+        self._show_live_mode_confirm_dialog = False
+        self.liveModeConfirmDialogChanged.emit()
+        return self.setSafeMode(False, confirmed=True)
+
+    @Slot()
+    def cancelEnableLiveMode(self) -> None:
+        """Cancel Live Mode activation confirmation dialog."""
+        self._show_live_mode_confirm_dialog = False
+        self.liveModeConfirmDialogChanged.emit()
 
     @Property(bool, notify=safeModeChanged)
     def safeMode(self) -> bool:
         return self._config.safe_mode
 
-    @Slot(bool)
-    def setSafeMode(self, enabled: bool) -> None:
-        if self._config.safe_mode != enabled:
-            self._config.safe_mode = enabled
-            save_config(self._config)
-            self.safeModeChanged.emit()
-            msg = "Safe Mode activated (simulations only)." if enabled else "Live Mode activated: desktop changes will be applied directly."
-            self.saveNotification.emit(msg, True)
+    @Slot(bool, result=bool)
+    def setSafeMode(self, enabled: bool, confirmed: bool = False) -> bool:
+        if enabled:
+            changed = (self._config.safe_mode is not True) or (self._config.dry_run is not True)
+            self._config.safe_mode = True
+            self._config.dry_run = True
+            if changed:
+                save_config(self._config)
+                self.safeModeChanged.emit()
+                self.settingsChanged.emit()
+                self.saveNotification.emit("Safe Mode activated (simulations only).", True)
+            return True
+
+        # Switching to Live Mode (enabled=False) requires explicit confirmation AND readiness
+        if not confirmed:
+            self.saveNotification.emit(
+                "Explicit confirmation is required to disable Safe Mode and enable Live Mode.",
+                False,
+            )
+            return False
+
+        from plasmaforge.core.system_info import check_live_mode_readiness
+
+        ready, reasons = check_live_mode_readiness()
+        self._live_mode_readiness_issues = reasons
+        if not ready:
+            self.liveModeConfirmDialogChanged.emit()
+            self.saveNotification.emit(
+                f"Cannot enable Live Mode: {'; '.join(reasons)}",
+                False,
+            )
+            return False
+
+        self._config.safe_mode = False
+        self._config.dry_run = False
+        save_config(self._config)
+        self.safeModeChanged.emit()
+        self.settingsChanged.emit()
+        self.saveNotification.emit(
+            "Live Mode activated: desktop changes will be applied directly.",
+            True,
+        )
+        return True
 
     @Property(bool, notify=settingsChanged)
     def dryRun(self) -> bool:

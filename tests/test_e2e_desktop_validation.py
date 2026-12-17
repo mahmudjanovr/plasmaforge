@@ -82,8 +82,8 @@ def test_live_kde_disposable_panel_widget_lifecycle() -> None:
             "Set PLASMAFORGE_LIVE_KDE_TESTS=1 on a KDE Plasma 6 session to run disposable live panel edits."
         )
 
-    editor = KdePanelLiveEditor()
-    placer = KdeWidgetPlacer(editor)
+    editor = KdePanelLiveEditor(safe_mode=False)
+    placer = KdeWidgetPlacer(editor, safe_mode=False)
 
     if not editor.is_live_dbus_supported():
         pytest.skip("No active live KDE Plasma 6 D-Bus session in this test runner environment.")
@@ -153,7 +153,10 @@ def test_live_desktop_containment_enumeration_without_mutation() -> None:
         pytest.skip("No active live KDE Plasma 6 D-Bus session in this test runner environment.")
 
     # 1. Query live desktop containments
-    ok, out, _ = editor.execute_script("var ds = desktops(); print(JSON.stringify(ds.map(d => d.id)));")
+    ok, out, _ = editor.execute_script(
+        "var ds = desktops(); print(JSON.stringify(ds.map(d => d.id)));",
+        read_only=True,
+    )
     assert ok
     desktop_ids = json.loads(out)
     assert isinstance(desktop_ids, list)
@@ -518,6 +521,7 @@ def test_controller_confirm_apply_reentrancy_guard(tmp_path: Path, qapp) -> None
     assert ctrl.isApplying is False
 
     # Execute apply
+    ctrl.requestApplyDraft()
     ctrl.confirmApplyDraft()
 
     assert ctrl.isApplying is False
@@ -628,7 +632,7 @@ def test_mock_kde_widget_lifecycle_contract() -> None:
         (True, json.dumps([]), ""),
     ]
 
-    placer = KdeWidgetPlacer(editor=mock_editor)
+    placer = KdeWidgetPlacer(editor=mock_editor, safe_mode=False)
 
     # Add widget
     res = placer.add_widget("47", "org.kde.plasma.panelspacer")

@@ -51,8 +51,9 @@ def test_snapshot_integrity_verification(tmp_path: Path) -> None:
 
     valid_tampered, errors_tampered = bm.verify_snapshot_integrity(meta.id)
     assert valid_tampered is False
-    assert len(errors_tampered) == 1
-    assert "Integrity check failed" in errors_tampered[0]
+    assert len(errors_tampered) >= 1
+    assert any("Integrity check failed" in e for e in errors_tampered)
+    assert any("Size mismatch" in e for e in errors_tampered)
 
 
 def test_dry_run_diff(tmp_path: Path) -> None:

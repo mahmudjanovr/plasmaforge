@@ -125,7 +125,7 @@ def test_get_live_panel_not_found():
 
 def test_apply_panel_properties_validation():
     """Validates parameters before executing any subprocess."""
-    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6")
+    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6", safe_mode=False)
 
     # Out of bounds thickness (< 16 or > 128)
     ok, audit, msg = editor.apply_panel_properties(47, location="top", height=10)
@@ -149,7 +149,7 @@ def test_apply_panel_properties_validation():
 
 def test_apply_panel_properties_execution_success():
     """Applies valid properties, returning previous and updated audit states."""
-    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6")
+    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6", safe_mode=False)
     sample_audit = json.dumps({
         "success": True,
         "previous": {"id": "47", "location": "top", "height": 28, "hiding": "none"},
@@ -172,7 +172,7 @@ def test_apply_panel_properties_execution_success():
 
 def test_apply_panel_properties_subprocess_timeout():
     """Handles subprocess timeout error without crashing."""
-    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6")
+    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6", safe_mode=False)
     with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["qdbus6"], timeout=2.0)):
         ok, out, err = editor.execute_script("print(1);")
         assert ok is False
@@ -181,7 +181,7 @@ def test_apply_panel_properties_subprocess_timeout():
 
 def test_revert_panel_properties():
     """Reverts panel state using previous state audit dictionary."""
-    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6")
+    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6", safe_mode=False)
     prev = {"location": "top", "height": 28, "hiding": "none"}
 
     sample_revert = json.dumps({
@@ -197,7 +197,7 @@ def test_revert_panel_properties():
 
 def test_verify_panel_properties():
     """Verifies live panel properties against expected values."""
-    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6")
+    editor = KdePanelLiveEditor(qdbus_bin="/usr/bin/qdbus6", safe_mode=False)
 
     # Matches
     live_state = {"id": "47", "location": "top", "height": 32, "hiding_raw": "none", "visibility": "always_visible"}

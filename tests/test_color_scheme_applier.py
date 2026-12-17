@@ -300,6 +300,6 @@ def test_force_safe_mode_overrides_live_mode_without_binary(mock_env):
     live_result = applier.apply_scheme("TestNordic", force_safe_mode=False)
     assert live_result.success is False
     assert live_result.is_dry_run is False
-    assert "plasma-apply-colorscheme" in live_result.message
+    assert "cannot bypass active Safe Mode" in live_result.message
     assert kdeglobals.read_text(encoding="utf-8") == original_text
 

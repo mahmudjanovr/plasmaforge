@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -120,6 +122,8 @@ class DesktopController(QObject):
 
         self._current_diff_preview = ""
         self._show_confirm_dialog = False
+        self._confirm_draft_id = ""
+        self._confirm_draft_digest = ""
         self._is_applying = False
         self._last_backup_id = ""
 
@@ -144,8 +148,9 @@ class DesktopController(QObject):
         self._signals.catalogCompleted.connect(self._on_catalog_completed)
         self._signals.catalogFailed.connect(self._on_catalog_failed)
 
-        # Wire draft changes to update proposed changes
+        # Wire draft changes to update proposed changes and invalidate pending confirmation
         self.draftChanged.connect(self._recompute_proposed_changes)
+        self.draftChanged.connect(self._clear_apply_confirmation)
 
         # Kick off background widget catalog discovery
         self.loadWidgetCatalog()
@@ -820,9 +825,29 @@ class DesktopController(QObject):
         self._current_diff_preview = diff
         self.diffPreviewReady.emit(diff)
 
+    def _compute_draft_digest(self) -> str:
+        """Compute a stable SHA-256 digest of the exact serialized draft layout."""
+        payload = json.dumps(self._draft_layout.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _clear_apply_confirmation(self) -> None:
+        """Clear pending layout apply confirmation state and close dialog if open."""
+        was_open = self._show_confirm_dialog
+        self._show_confirm_dialog = False
+        self._confirm_draft_id = ""
+        self._confirm_draft_digest = ""
+        if was_open:
+            self.confirmDialogVisibilityChanged.emit(False)
+
     @Slot()
     def requestApplyDraft(self) -> None:
-        """Open the layout apply confirmation dialog."""
+        """Open the layout apply confirmation dialog bound to the exact current draft."""
+        draft_id = str(getattr(self._draft_layout, "id", "") or "").strip()
+        if not draft_id:
+            self._clear_apply_confirmation()
+            return
+        self._confirm_draft_id = draft_id
+        self._confirm_draft_digest = self._compute_draft_digest()
         self._current_diff_preview = self._applier.generate_diff_preview(self._draft_layout)
         self._show_confirm_dialog = True
         self.confirmDialogVisibilityChanged.emit(True)
@@ -830,17 +855,45 @@ class DesktopController(QObject):
 
     @Slot()
     def cancelApply(self) -> None:
-        self._show_confirm_dialog = False
-        self.confirmDialogVisibilityChanged.emit(False)
+        self._clear_apply_confirmation()
 
-    @Slot()
-    def confirmApplyDraft(self) -> None:
-        """Execute transactional apply of layout draft."""
+    @Slot(result=bool)
+    def confirmApplyDraft(self, expected_draft_id: str = "") -> bool:
+        """Execute transactional apply of layout draft only for an unchanged pending confirmation."""
         if self._is_applying:
-            return
+            return False
 
-        self._show_confirm_dialog = False
-        self.confirmDialogVisibilityChanged.emit(False)
+        was_open = self._show_confirm_dialog
+        pending_id = self._confirm_draft_id
+        pending_digest = self._confirm_draft_digest
+
+        # Consume confirmation state immediately (single-use)
+        self._clear_apply_confirmation()
+
+        if not was_open or not pending_id or not pending_digest:
+            self.applyFinished.emit(
+                False,
+                "Explicit confirmation required: request layout application before confirming.",
+                False,
+            )
+            return False
+
+        if expected_draft_id and expected_draft_id.strip() != pending_id:
+            self.applyFinished.emit(
+                False,
+                f"Confirmation target mismatch: expected '{expected_draft_id}', pending was '{pending_id}'.",
+                False,
+            )
+            return False
+
+        current_id = str(getattr(self._draft_layout, "id", "") or "").strip()
+        if current_id != pending_id or self._compute_draft_digest() != pending_digest:
+            self.applyFinished.emit(
+                False,
+                "Confirmation invalidated: draft layout changed after confirmation was requested.",
+                False,
+            )
+            return False
 
         self._is_applying = True
         self.isApplyingChanged.emit(True)
@@ -859,6 +912,7 @@ class DesktopController(QObject):
             self.refreshInspection()
 
         self.applyFinished.emit(res.success, res.message, res.is_dry_run)
+        return res.success
 
     @Slot()
     def restorePreviousLayout(self) -> None:

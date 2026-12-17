@@ -31,7 +31,7 @@ def mock_safety_env(tmp_path: Path):
 
     engine = TransactionalSafetyEngine(
         backup_manager=bm,
-        safe_mode=True,
+        safe_mode=False,
         source_config_dir=config_dir,
     )
 

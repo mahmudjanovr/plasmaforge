@@ -155,10 +155,33 @@ class SandboxAdapter(IKdeConfigAdapter):
         self.sandbox_root.mkdir(parents=True, exist_ok=True)
 
     def _resolve_sandbox_file(self, file_id: str) -> Path:
-        target = (self.sandbox_root / file_id).resolve()
-        if not str(target).startswith(str(self.sandbox_root.resolve())):
+        if not file_id or not isinstance(file_id, str) or not file_id.strip():
+            raise SafetyViolationError("Empty file identifier is forbidden.")
+        if "\\" in file_id or "\x00" in file_id:
+            raise SafetyViolationError(f"Invalid path separator in sandbox identifier: '{file_id}'.")
+
+        rel = Path(file_id)
+        if rel.is_absolute() or any(part == ".." for part in rel.parts):
             raise SafetyViolationError(
-                f"Path traversal detected: {file_id} escapes sandbox root."
+                f"Path traversal detected: '{file_id}' escapes sandbox root."
+            )
+
+        root = self.sandbox_root.resolve()
+        candidate = self.sandbox_root / rel
+
+        # Reject symlinks at any intermediate component or the final path
+        cur = self.sandbox_root
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise SafetyViolationError(
+                    f"Symlink escape detected: '{file_id}' traverses or points to a symbolic link."
+                )
+
+        target = candidate.resolve()
+        if target == root or not target.is_relative_to(root):
+            raise SafetyViolationError(
+                f"Path traversal detected: '{file_id}' escapes sandbox root."
             )
         return target
 
@@ -166,6 +189,10 @@ class SandboxAdapter(IKdeConfigAdapter):
         return changeset.validate()
 
     def preview(self, changeset: ConfigChangeSet) -> str:
+        errors = self.validate(changeset)
+        if errors:
+            return "VALIDATION FAILED:\n" + "\n".join(f"- {e}" for e in errors)
+
         diff_outputs: List[str] = []
         for c in changeset.changes:
             target_path = self._resolve_sandbox_file(c.file_identifier)
@@ -204,6 +231,8 @@ class SandboxAdapter(IKdeConfigAdapter):
         return "\n".join(diff_outputs)
 
     def apply(self, changeset: ConfigChangeSet) -> bool:
+        from plasmaforge.core.backup_manager import atomic_write_text
+
         errors = self.validate(changeset)
         if errors:
             raise ValueError(f"Cannot apply invalid changeset: {errors}")
@@ -219,8 +248,9 @@ class SandboxAdapter(IKdeConfigAdapter):
                 cfg.add_section(c.group)
             cfg.set(c.group, c.key, c.new_value)
 
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_path, "w", encoding="utf-8") as f:
-                cfg.write(f)
+            import io
+            buf = io.StringIO()
+            cfg.write(buf)
+            atomic_write_text(target_path, buf.getvalue(), encoding="utf-8")
 
         return True

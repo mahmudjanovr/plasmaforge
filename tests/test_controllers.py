@@ -138,6 +138,7 @@ def test_theme_controller_workflow(
     assert ctrl.showConfirmDialog is False
 
     # Confirm apply in safe mode
+    ctrl.requestApplySelected()
     results = []
     ctrl.applyFinished.connect(lambda ok, msg, dry: results.append((ok, msg, dry)))
     ctrl.confirmApplySelected()
@@ -183,6 +184,7 @@ def test_desktop_controller_workflow(qapp: QGuiApplication) -> None:
     assert ctrl.showConfirmDialog is False
 
     # Apply in safe mode
+    ctrl.requestApplyDraft()
     results = []
     ctrl.applyFinished.connect(lambda ok, msg, dry: results.append((ok, msg, dry)))
     ctrl.confirmApplyDraft()
@@ -193,7 +195,15 @@ def test_desktop_controller_workflow(qapp: QGuiApplication) -> None:
     assert "Safe Mode active" in msg
 
 
-def test_backup_controller_deletion_and_search(tmp_path: Path, qapp: QGuiApplication) -> None:
+def test_backup_controller_deletion_and_search(
+    tmp_path: Path, qapp: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(
+        "plasmaforge.controllers.backup_controller.get_config",
+        lambda: MagicMock(safe_mode=False),
+    )
     source_dir = tmp_path / "mock_config"
     source_dir.mkdir()
     (source_dir / "kdeglobals").write_text("[General]\nfont=Inter\n")
@@ -267,16 +277,23 @@ def test_backup_controller_deletion_and_search(tmp_path: Path, qapp: QGuiApplica
     # Test protection against deletion during active transaction/restore
     last_snap_id = ctrl.snapshots[0]["id"]
     ctrl.addProtectedSnapshotId(last_snap_id)
-    assert ctrl.deleteSnapshot(last_snap_id) is False
+    assert ctrl.deleteSnapshot(last_snap_id, confirmed=True) is False
+    ctrl.requestDeleteSnapshot(last_snap_id)
+    assert ctrl.confirmDelete() is False
     assert ctrl.totalSnapshotCount == 2
 
     ctrl.removeProtectedSnapshotId(last_snap_id)
-    assert ctrl.deleteSnapshot(last_snap_id) is True
+    # Direct calls (even with confirmed=True) cannot bypass pending confirmation state
+    assert ctrl.deleteSnapshot(last_snap_id) is False
+    assert ctrl.deleteSnapshot(last_snap_id, confirmed=True) is False
+    ctrl.requestDeleteSnapshot(last_snap_id)
+    assert ctrl.confirmDelete() is True
     assert ctrl.totalSnapshotCount == 1
 
-    # Delete the final remaining snapshot
+    # Delete the final remaining snapshot via request -> confirm
     final_id = ctrl.snapshots[0]["id"]
-    assert ctrl.deleteSnapshot(final_id) is True
+    ctrl.requestDeleteSnapshot(final_id)
+    assert ctrl.confirmDelete() is True
     assert ctrl.totalSnapshotCount == 0
     assert ctrl.snapshotCount == 0
     assert ctrl.selectedSnapshotId == ""

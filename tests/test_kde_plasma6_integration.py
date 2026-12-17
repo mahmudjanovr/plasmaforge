@@ -180,7 +180,7 @@ def test_isolated_global_theme_install_inspect_apply_and_rollback(
     archive = tmp_path / "org.plasmaforge.integration.tar.gz"
     _build_theme_archive(archive, "org.plasmaforge.integration", "Integration Global Theme")
 
-    installer = ThemeInstaller(user_install_dir=user_laf_dir)
+    installer = ThemeInstaller(user_install_dir=user_laf_dir, safe_mode=False)
     ok_inst, msg_inst, info = installer.install_from_archive(archive)
     assert ok_inst is True, msg_inst
     assert info is not None
@@ -403,7 +403,10 @@ def test_real_kde_plasma6_read_only_environment_probe() -> None:
             assert res.returncode == 0, f"{binary} {flag} failed: {res.stderr}"
 
     # Read-only panel enumeration via D-Bus
-    ok, out, err = editor.execute_script("print(JSON.stringify(panels().map(p => ({id: p.id, location: p.location}))));")
+    ok, out, err = editor.execute_script(
+        "print(JSON.stringify(panels().map(p => ({id: p.id, location: p.location}))));",
+        read_only=True,
+    )
     assert ok, f"D-Bus read-only panel probe failed: {err}"
     parsed = json.loads(out)
     assert isinstance(parsed, list)
@@ -418,7 +421,7 @@ def test_real_kde_plasma6_opt_in_disposable_panel_config_roundtrip() -> None:
     if os.environ.get("PLASMAFORGE_LIVE_KDE_TESTS") != "1":
         pytest.skip("Set PLASMAFORGE_LIVE_KDE_TESTS=1 on a KDE Plasma 6 session to run disposable live panel edits.")
 
-    editor = KdePanelLiveEditor()
+    editor = KdePanelLiveEditor(safe_mode=False)
     if not editor.is_live_dbus_supported():
         pytest.skip("No active KDE Plasma 6 D-Bus session detected.")
 

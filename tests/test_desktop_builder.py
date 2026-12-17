@@ -272,7 +272,9 @@ def test_live_mode_apply_and_rollback_on_failure(mock_desktop_env):
             ),
         )
 
-        result = applier.apply_layout(target, force_safe_mode=False)
+        applier.safe_mode = False
+        applier.safety_engine.safe_mode = False
+        result = applier.apply_layout(target)
 
         assert result.success is False
         assert result.state == TransactionState.ROLLED_BACK
@@ -297,7 +299,9 @@ def test_live_mode_success_and_restore(mock_desktop_env):
         dock=PanelConfig(position="bottom", thickness=56, visibility="dodge_windows"),
     )
 
-    result = applier.apply_layout(target, force_safe_mode=False)
+    applier.safe_mode = False
+    applier.safety_engine.safe_mode = False
+    result = applier.apply_layout(target)
 
     assert result.success is True
     assert result.is_dry_run is False

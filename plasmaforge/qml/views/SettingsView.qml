@@ -101,7 +101,11 @@ Item {
                         size: "md"
                         Layout.alignment: settingsRoot.width > 740 ? Qt.AlignRight : Qt.AlignLeft
                         onClicked: {
-                            SettingsCtrl.setSafeMode(!SettingsCtrl.safeMode)
+                            if (SettingsCtrl.safeMode) {
+                                SettingsCtrl.requestEnableLiveMode()
+                            } else {
+                                SettingsCtrl.setSafeMode(true)
+                            }
                         }
                     }
                 }
@@ -338,6 +342,70 @@ Item {
         }
 
         Item { height: Theme.spaceXl; Layout.fillWidth: true }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: SettingsCtrl.showLiveModeConfirmDialog
+        color: Qt.rgba(0, 0, 0, 0.65)
+        z: 100
+
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 460)
+            implicitHeight: confirmCol.implicitHeight + 48
+            radius: Theme.radiusLg
+            color: Theme.bgSurface
+            border.color: Theme.warning
+            border.width: 1
+
+            ColumnLayout {
+                id: confirmCol
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: Theme.spaceMd
+
+                Text {
+                    text: "Enable Live Mode?"
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeLg
+                    font.weight: Font.DemiBold
+                    color: Theme.warning
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    text: "All readiness checks passed. Switching to Live Mode allows PlasmaForge to modify allowlisted KDE Plasma 6 configuration files (with automatic pre-apply SHA256 backups). Continue?"
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSm
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+                    Item { Layout.fillWidth: true }
+
+                    PFButton {
+                        text: "Cancel"
+                        variant: "neutral"
+                        size: "md"
+                        onClicked: SettingsCtrl.cancelEnableLiveMode()
+                    }
+
+                    PFButton {
+                        text: "Confirm Live Mode"
+                        variant: "warning"
+                        size: "md"
+                        onClicked: SettingsCtrl.confirmEnableLiveMode()
+                    }
+                }
             }
         }
     }

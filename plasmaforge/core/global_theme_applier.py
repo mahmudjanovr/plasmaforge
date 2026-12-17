@@ -423,7 +423,14 @@ class GlobalThemeApplier:
         force_safe_mode: Optional[bool] = None,
     ) -> GlobalThemeApplyResult:
         """Apply Global Theme with pre-apply backup, execution, verification, and rollback."""
-        is_safe = self.safe_mode if force_safe_mode is None else force_safe_mode
+        if force_safe_mode is False and self.safe_mode:
+            return GlobalThemeApplyResult(
+                success=False,
+                message="Safety violation: force_safe_mode=False cannot bypass active Safe Mode.",
+                theme_id=theme_id,
+                is_dry_run=False,
+            )
+        is_safe = self.safe_mode or (force_safe_mode is True)
 
         # 1. Locate and validate theme
         theme = self.find_theme(theme_id)

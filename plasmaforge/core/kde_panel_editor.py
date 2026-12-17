@@ -59,16 +59,25 @@ VALID_POSITIONS = {"top", "bottom", "left", "right"}
 class KdePanelLiveEditor:
     """Safely manages live KDE Plasma 6 panel properties via org.kde.PlasmaShell evaluateScript."""
 
-    def __init__(self, qdbus_bin: Optional[str] = None) -> None:
+    def __init__(self, qdbus_bin: Optional[str] = None, safe_mode: Optional[bool] = None) -> None:
         self.qdbus_bin = qdbus_bin if qdbus_bin is not None else (shutil.which("qdbus6") or shutil.which("qdbus"))
         self.timeout_seconds = 2.0
+        self.safe_mode = safe_mode
 
-    def execute_script(self, script: str) -> Tuple[bool, str, str]:
+    def _is_safe_mode(self) -> bool:
+        if self.safe_mode is not None:
+            return bool(self.safe_mode)
+        from plasmaforge.core.config import get_config
+        return bool(get_config().safe_mode)
+
+    def execute_script(self, script: str, read_only: bool = False) -> Tuple[bool, str, str]:
         """Execute a JavaScript snippet inside running PlasmaShell via evaluateScript.
 
         Returns:
             (success, stdout_str, stderr_or_error_str)
         """
+        if not read_only and self._is_safe_mode():
+            return False, "", "Safe Mode active: live D-Bus script execution is blocked."
         if not self.qdbus_bin:
             return False, "", "qdbus utility not found on host system."
 
@@ -93,7 +102,7 @@ class KdePanelLiveEditor:
         if not self.qdbus_bin:
             return False
 
-        ok, out, _ = self.execute_script("print('ping');")
+        ok, out, _ = self.execute_script("print('ping');", read_only=True)
         return ok and "ping" in out
 
     def get_live_panel(self, containment_id: str | int) -> Optional[Dict[str, Any]]:
@@ -123,7 +132,7 @@ class KdePanelLiveEditor:
         )
 
         try:
-            ok, out_text, err = self.execute_script(script)
+            ok, out_text, err = self.execute_script(script, read_only=True)
             if not ok or not out_text:
                 return None
 
@@ -159,6 +168,8 @@ class KdePanelLiveEditor:
             (success, audit_dict, status_message)
             audit_dict contains 'previous' and 'current' states for rollback.
         """
+        if self._is_safe_mode():
+            return False, {}, "Safe Mode active: live D-Bus panel modification is blocked."
         if not self.qdbus_bin:
             return False, {}, "qdbus utility not found on host system."
 

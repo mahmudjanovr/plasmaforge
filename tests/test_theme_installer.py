@@ -72,7 +72,7 @@ def test_safe_extraction_valid_archive(tmp_path: Path) -> None:
     _create_valid_theme_tar(archive, pkg_id="org.sample.theme", name="Sample Theme")
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
     installer.safe_extract_archive(archive, extract_dest)
 
     assert (extract_dest / "org.sample.theme" / "metadata.json").is_file()
@@ -88,7 +88,7 @@ def test_path_traversal_absolute_path_rejected(tmp_path: Path) -> None:
         tar.addfile(ti, io.BytesIO(b"owned"))
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
 
     with pytest.raises(ThemeSecurityViolationError) as exc_info:
         installer.safe_extract_archive(malicious_tar, extract_dest)
@@ -104,7 +104,7 @@ def test_path_traversal_parent_dir_rejected(tmp_path: Path) -> None:
         tar.addfile(ti, io.BytesIO(b"owned"))
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
 
     with pytest.raises(ThemeSecurityViolationError) as exc_info:
         installer.safe_extract_archive(malicious_tar, extract_dest)
@@ -118,7 +118,7 @@ def test_path_traversal_zip_slip_rejected(tmp_path: Path) -> None:
         zf.writestr("../../etc/shadow_fake", "root:x:0:0")
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
 
     with pytest.raises(ThemeSecurityViolationError) as exc_info:
         installer.safe_extract_archive(malicious_zip, extract_dest)
@@ -131,7 +131,7 @@ def test_corrupted_archive_rejected(tmp_path: Path) -> None:
     corrupt_file.write_bytes(b"This is definitely not a tar or zip file!")
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
 
     with pytest.raises(ThemeInstallationError) as exc_info:
         installer.safe_extract_archive(corrupt_file, extract_dest)
@@ -146,7 +146,7 @@ def test_missing_metadata_rejected(tmp_path: Path) -> None:
         ti.size = 4
         tar.addfile(ti, io.BytesIO(b"data"))
 
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
     ok, msg, info = installer.install_from_archive(empty_tar)
     assert ok is False
     assert "metadata" in msg.lower()
@@ -163,7 +163,7 @@ def test_safe_per_user_installation(tmp_path: Path) -> None:
     archive = tmp_path / "valid_theme.tar.gz"
     _create_valid_theme_tar(archive, pkg_id="org.plasmaforge.test", name="PlasmaForge Test")
 
-    installer = ThemeInstaller(user_install_dir=user_install_dir)
+    installer = ThemeInstaller(user_install_dir=user_install_dir, safe_mode=False)
     ok, msg, info = installer.install_from_archive(archive)
 
     assert ok is True
@@ -222,7 +222,7 @@ def test_uninstall_theme(tmp_path: Path) -> None:
     target_theme.mkdir(parents=True)
     (target_theme / "metadata.json").write_text("{}")
 
-    installer = ThemeInstaller(user_install_dir=user_install_dir)
+    installer = ThemeInstaller(user_install_dir=user_install_dir, safe_mode=False)
     assert target_theme.exists()
 
     ok, msg = installer.uninstall_theme("org.removable.theme")
@@ -301,7 +301,7 @@ def test_atomic_reinstall_rollback_on_verification_failure(tmp_path: Path) -> No
     archive = tmp_path / "upgrade_v2.tar.gz"
     _create_valid_theme_tar(archive, pkg_id="org.plasmaforge.rollback", name="Upgrade v2")
 
-    installer = ThemeInstaller(user_install_dir=user_install_dir)
+    installer = ThemeInstaller(user_install_dir=user_install_dir, safe_mode=False)
 
     from unittest.mock import patch
 
@@ -335,7 +335,7 @@ def test_fresh_install_failure_leaves_no_partial_directory(tmp_path: Path) -> No
     archive = tmp_path / "fresh.tar.gz"
     _create_valid_theme_tar(archive, pkg_id="org.plasmaforge.fresh", name="Fresh Theme")
 
-    installer = ThemeInstaller(user_install_dir=user_install_dir)
+    installer = ThemeInstaller(user_install_dir=user_install_dir, safe_mode=False)
     from unittest.mock import patch
 
     with patch.object(installer.inspector, "inspect_package_directory", return_value=None):
@@ -366,7 +366,7 @@ def test_permission_sanitization_strips_setuid_and_fixes_zero_modes(tmp_path: Pa
         tar.addfile(f_info, io.BytesIO(meta_bytes))
 
     extract_dest = tmp_path / "extracted"
-    installer = ThemeInstaller(user_install_dir=tmp_path / "installed")
+    installer = ThemeInstaller(user_install_dir=tmp_path / "installed", safe_mode=False)
     installer.safe_extract_archive(archive, extract_dest)
 
     dir_mode = (extract_dest / "org.perm.test").stat().st_mode & 0o7777
