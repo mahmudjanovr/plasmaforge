@@ -15,22 +15,25 @@ from typing import Dict, List, Optional
 
 def detect_active_color_scheme(kdeglobals_path: Optional[Path] = None) -> str:
     """Safely detect the currently active KDE color scheme."""
-    # When an explicit path is provided (e.g. testing or custom root), check it first
-    if kdeglobals_path and kdeglobals_path.is_file():
-        try:
-            cfg = configparser.ConfigParser(interpolation=None)
-            cfg.optionxform = str
-            cfg.read(kdeglobals_path, encoding="utf-8")
-            if cfg.has_section("General"):
-                cs = cfg.get("General", "ColorScheme", fallback="")
-                if cs:
-                    return cs
-            if cfg.has_section("KDE"):
-                laf = cfg.get("KDE", "LookAndFeelPackage", fallback="")
-                if laf:
-                    return laf
-        except Exception:
-            pass
+    # When an explicit path is provided (e.g. testing or custom root), treat it as
+    # authoritative and never fall through to live host CLI tools or ~/.config.
+    if kdeglobals_path is not None:
+        if kdeglobals_path.is_file():
+            try:
+                cfg = configparser.ConfigParser(interpolation=None)
+                cfg.optionxform = str
+                cfg.read(kdeglobals_path, encoding="utf-8")
+                if cfg.has_section("General"):
+                    cs = cfg.get("General", "ColorScheme", fallback="").strip()
+                    if cs:
+                        return cs
+                if cfg.has_section("KDE"):
+                    laf = cfg.get("KDE", "LookAndFeelPackage", fallback="").strip()
+                    if laf:
+                        return laf
+            except Exception:
+                pass
+        return ""
 
     # First priority for live desktop: ask plasma-apply-colorscheme -l if available
     bin_path = shutil.which("plasma-apply-colorscheme")

@@ -18,7 +18,7 @@ from plasmaforge.core.theme_presets import (
     ThemeTypography,
     slugify_name,
 )
-from plasmaforge.core.themes import ThemeInspector, detect_active_color_scheme
+from plasmaforge.core.themes import ThemeInspector
 
 
 class ThemeController(QObject):
@@ -107,7 +107,7 @@ class ThemeController(QObject):
     @Slot()
     def refresh(self) -> None:
         """Scan system and user paths for installed themes and detect active color scheme."""
-        self._active_scheme_id = detect_active_color_scheme()
+        self._active_scheme_id = self._inspector.get_active_scheme_id()
         self._schemes = [s.to_dict() for s in self._inspector.get_color_schemes()]
         self._styles = [st.to_dict() for st in self._inspector.get_plasma_styles()]
 

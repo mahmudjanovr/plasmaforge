@@ -500,3 +500,75 @@ def test_read_only_live_dbus_tests_require_opt_in_env(monkeypatch: pytest.Monkey
             fn()
         assert "PLASMAFORGE_LIVE_KDE_TESTS=1" in str(exc_info.value)
 
+
+# ==============================================================================
+# Phase 10.2.1 — Authoritative kdeglobals_path & ThemeController.refresh()
+# ==============================================================================
+
+
+def test_detect_active_color_scheme_explicit_path_is_authoritative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit kdeglobals_path must not fall through to plasma-apply-colorscheme or kreadconfig6."""
+    from plasmaforge.core.themes import detect_active_color_scheme
+
+    monkeypatch.setattr("shutil.which", lambda cmd: f"/usr/bin/{cmd}")
+    fake_proc = MagicMock(stdout="You have the following color schemes:\n * HostTheme (current color scheme)\n")
+
+    with patch("subprocess.run", return_value=fake_proc) as mock_run:
+        # 1. Explicit file with ColorScheme
+        cfg_file = tmp_path / "kdeglobals"
+        cfg_file.write_text("[General]\nColorScheme=IsolatedDark\n", encoding="utf-8")
+        assert detect_active_color_scheme(cfg_file) == "IsolatedDark"
+        mock_run.assert_not_called()
+
+        # 2. Explicit file with only LookAndFeelPackage
+        cfg_laf = tmp_path / "kdeglobals_laf"
+        cfg_laf.write_text("[KDE]\nLookAndFeelPackage=org.example.custom\n", encoding="utf-8")
+        assert detect_active_color_scheme(cfg_laf) == "org.example.custom"
+        mock_run.assert_not_called()
+
+        # 3. Explicit missing file returns "" without invoking host CLI
+        assert detect_active_color_scheme(tmp_path / "missing_kdeglobals") == ""
+        mock_run.assert_not_called()
+
+        # 4. Explicit empty file returns "" without invoking host CLI
+        cfg_empty = tmp_path / "empty_kdeglobals"
+        cfg_empty.write_text("", encoding="utf-8")
+        assert detect_active_color_scheme(cfg_empty) == ""
+        mock_run.assert_not_called()
+
+        # 5. Normal production mode (kdeglobals_path=None) preserves host CLI fallback
+        assert detect_active_color_scheme(None) == "HostTheme"
+        mock_run.assert_called_once()
+
+
+def test_theme_controller_refresh_uses_inspector_kdeglobals_path(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ThemeController.refresh() must use inspector.get_active_scheme_id() instead of querying host CLI."""
+    from plasmaforge.controllers.theme_controller import ThemeController
+
+    xdg_data = tmp_path / "share"
+    schemes_dir = xdg_data / "color-schemes"
+    schemes_dir.mkdir(parents=True)
+    (schemes_dir / "AlphaTheme.colors").write_text("[General]\nName=Alpha Theme\n", encoding="utf-8")
+    (schemes_dir / "BetaTheme.colors").write_text("[General]\nName=Beta Theme\n", encoding="utf-8")
+
+    cfg_file = tmp_path / "kdeglobals"
+    cfg_file.write_text("[General]\nColorScheme=AlphaTheme\n", encoding="utf-8")
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    # Simulate a live KDE host reporting a completely different active theme via CLI
+    monkeypatch.setattr("shutil.which", lambda cmd: f"/usr/bin/{cmd}")
+    fake_proc = MagicMock(stdout=" * LiveHostTheme (current color scheme)\n")
+
+    ctrl = ThemeController(storage_dir=tmp_path / "presets")
+    ctrl._inspector.kdeglobals_path = cfg_file
+    with patch("subprocess.run", return_value=fake_proc) as mock_run:
+        ctrl.refresh()
+
+    assert ctrl.activeSchemeId == "AlphaTheme"
+    mock_run.assert_not_called()
+
+
