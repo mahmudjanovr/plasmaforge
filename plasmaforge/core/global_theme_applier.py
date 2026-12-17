@@ -547,19 +547,36 @@ class GlobalThemeApplier:
             dependencies=dependencies,
         )
 
-    def restore_backup(self, backup_id: str, target_theme_id: Optional[str] = None) -> Tuple[bool, str]:
-        """Restore configuration from a pre-apply snapshot transactionally."""
+    def restore_backup(
+        self,
+        backup_id: str,
+        target_theme_id: Optional[str] = None,
+        confirmed: bool = False,
+        force_safe_mode: Optional[bool] = None,
+    ) -> Tuple[bool, str]:
+        """Restore configuration from a pre-apply snapshot transactionally.
+
+        Restore Safety Policy:
+        - In Safe Mode (unless explicitly overridden via force_safe_mode=False),
+          this performs a non-destructive simulation and never writes KDE configs
+          or invokes plasma-apply-lookandfeel.
+        - In Live Mode, confirmed=True is required and a pre-restore safety
+          snapshot is created automatically before writing.
+        """
         self.safety_engine.safe_mode = self.safe_mode
         self.safety_engine.source_config_dir = self.source_config_dir
 
         tx_result = self.safety_engine.restore_snapshot_transactionally(
             snap_id=backup_id,
-            confirmed=True,
-            force_safe_mode=False,
+            confirmed=confirmed,
+            force_safe_mode=force_safe_mode,
         )
 
         if not tx_result.success:
             return False, f"Failed to restore backup '{backup_id}': {tx_result.message}"
+
+        if tx_result.is_dry_run:
+            return True, tx_result.message
 
         # If previous theme ID is known, re-run tool to notify running apps
         if target_theme_id and self.tool_binary and Path(self.tool_binary).is_file():

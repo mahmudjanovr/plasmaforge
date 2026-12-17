@@ -5,29 +5,35 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance
-from PySide6.QtQuickControls2 import QQuickStyle
+from typing import TYPE_CHECKING
 
 from plasmaforge import __app_name__, __version__
-from plasmaforge.controllers import (
-    AppController,
-    BackupController,
-    PresetController,
-    SettingsController,
-    SystemController,
-    ThemeController,
-    DesktopController,
-    StoreController,
-)
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine
 
 CONTROLLERS_URI = "PlasmaForge.Controllers"
 
 
 def create_application(argv: list[str] | None = None) -> tuple[QGuiApplication, QQmlApplicationEngine]:
     """Create and configure QGuiApplication and QQmlApplicationEngine."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance
+    from PySide6.QtQuickControls2 import QQuickStyle
+
+    from plasmaforge.controllers import (
+        AppController,
+        BackupController,
+        DesktopController,
+        PresetController,
+        SettingsController,
+        StoreController,
+        SystemController,
+        ThemeController,
+    )
+
     if argv is None:
         argv = sys.argv
 
@@ -176,7 +182,7 @@ def create_application(argv: list[str] | None = None) -> tuple[QGuiApplication, 
     return app, engine
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """CLI launcher for PlasmaForge."""
     import logging
     import os
@@ -209,11 +215,12 @@ def main() -> int:
     parser.add_argument(
         "--safe-mode",
         action="store_true",
-        default=True,
-        help="Enforce read-only Safe Mode by default",
+        default=False,
+        help="Force read-only Safe Mode on startup, overriding a previously saved Live Mode setting",
     )
 
-    args, unknown = parser.parse_known_args()
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    args, unknown = parser.parse_known_args(raw_args)
 
     if args.diagnostics:
         from plasmaforge.core.system_info import format_diagnostics_report
@@ -221,12 +228,19 @@ def main() -> int:
         print(format_diagnostics_report())
         return 0
 
-    argv = [sys.argv[0]] + unknown
+    if args.safe_mode:
+        from plasmaforge.core.config import get_config
+
+        cfg = get_config()
+        cfg.safe_mode = True
+        cfg.dry_run = True
+
+    qt_argv = [sys.argv[0]] + unknown
     if args.offscreen:
-        argv.extend(["-platform", "offscreen"])
+        qt_argv.extend(["-platform", "offscreen"])
 
     try:
-        app, engine = create_application(argv)
+        app, engine = create_application(qt_argv)
     except Exception as e:
         sys.stderr.write(f"PlasmaForge startup error: {e}\n")
         return 1

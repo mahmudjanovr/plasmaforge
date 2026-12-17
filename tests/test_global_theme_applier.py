@@ -221,7 +221,7 @@ def test_restore_backup_functionality(tmp_path: Path) -> None:
         source_config_dir=config_dir,
     )
 
-    ok, msg = applier.restore_backup(snap.id)
+    ok, msg = applier.restore_backup(snap.id, confirmed=True)
     assert ok is True
     assert "Successfully restored" in msg
 

@@ -134,7 +134,7 @@ Path({str(kdeglobals)!r}).write_text(f"[General]\\nColorScheme={{scheme}}\\n", e
     assert "ColorScheme=IntegrationNord" in kdeglobals.read_text(encoding="utf-8")
 
     # Step C: Manual backup restore reverts kdeglobals cleanly
-    ok_restore, _ = applier.restore_backup(live.backup_id)
+    ok_restore, _ = applier.restore_backup(live.backup_id, confirmed=True)
     assert ok_restore is True
     assert kdeglobals.read_text(encoding="utf-8") == original_kdeglobals
 
@@ -233,7 +233,7 @@ Path({str(kdeglobals)!r}).write_text(f"[KDE]\\nLookAndFeelPackage={{tid}}\\n", e
     assert "LookAndFeelPackage=org.plasmaforge.integration" in kdeglobals.read_text(encoding="utf-8")
 
     # Restore previous configuration cleanly
-    ok_restore, _ = applier.restore_backup(live.backup_id)
+    ok_restore, _ = applier.restore_backup(live.backup_id, confirmed=True)
     assert ok_restore is True
     assert kdeglobals.read_text(encoding="utf-8") == original_kdeglobals
 

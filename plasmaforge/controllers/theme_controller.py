@@ -288,9 +288,21 @@ class ThemeController(QObject):
             self.restoreFinished.emit(False, "No pre-apply backup recorded to restore.")
             return
 
+        config = get_config()
+        self._applier.safe_mode = config.safe_mode
+        if config.safe_mode:
+            self.restoreFinished.emit(
+                False,
+                "Safe Mode active: restoring the previous color scheme writes to kdeglobals "
+                "and is blocked in Safe Mode. Switch to Live Mode to confirm live restoration "
+                "(a pre-restore safety snapshot will be created).",
+            )
+            return
+
         ok, msg = self._applier.restore_backup(
             self._last_backup_id,
             self._previous_scheme_id,
+            confirmed=True,
         )
 
         if ok:

@@ -854,11 +854,23 @@ class DesktopController(QObject):
             self.restoreFinished.emit(False, "No pre-apply layout backup recorded to restore.")
             return
 
+        config = get_config()
+        self._applier.safe_mode = config.safe_mode
+        self._applier.safety_engine.safe_mode = config.safe_mode
+        if config.safe_mode:
+            self.restoreFinished.emit(
+                False,
+                "Safe Mode active: restoring the previous layout writes to "
+                "plasma-org.kde.plasma.desktop-appletsrc and is blocked in Safe Mode. "
+                "Switch to Live Mode to confirm live restoration (a pre-restore safety snapshot will be created).",
+            )
+            return
+
         res = self._applier.safety_engine.restore_snapshot_transactionally(
             snap_id=self._last_backup_id,
             file_whitelist=["plasma-org.kde.plasma.desktop-appletsrc"],
             confirmed=True,
-            force_safe_mode=False,
+            force_safe_mode=None,
         )
 
         if res.success:

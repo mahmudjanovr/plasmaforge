@@ -214,8 +214,10 @@ def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
     try:
         from PySide6.QtCore import qVersion
         qt_ver = qVersion()
+    except ImportError:
+        qt_ver = "Not installed"
     except Exception:
-        qt_ver = "6.x"
+        qt_ver = "Unknown"
 
     plasma_ver = detect_plasma_version()
     frameworks_ver = detect_frameworks_version()
@@ -303,11 +305,14 @@ def format_diagnostics_report(info: Optional[SystemInfo] = None) -> str:
         lines.append(f"  - {fname:<42} : {status}")
 
     missing = s.missing_tools()
+    qt_missing = s.qt_version in {"Not installed", "Unknown", ""}
     lines.append("")
-    if not missing and s.is_plasma_6 and s.session_type == "wayland" and s.plasmashell_dbus_ready:
+    if not missing and not qt_missing and s.is_plasma_6 and s.session_type == "wayland" and s.plasmashell_dbus_ready:
         lines.append("Readiness: READY for Live Mode KDE Plasma 6 Wayland validation.")
     else:
         lines.append("Readiness: SAFE MODE ONLY on this host (live KDE Plasma 6 Wayland prerequisites incomplete).")
+        if qt_missing:
+            lines.append(f"  PySide6/Qt GUI runtime: {s.qt_version or 'Not installed'} (GUI requires PySide6>=6.6.0).")
         if missing:
             lines.append(f"  Missing utilities: {', '.join(missing)}")
         if not s.plasmashell_dbus_ready:

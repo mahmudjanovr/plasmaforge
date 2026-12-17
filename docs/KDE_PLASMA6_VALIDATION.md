@@ -117,6 +117,12 @@ Launch PlasmaForge in GUI mode:
 4. Click **Restore Snapshot** → confirm modal explains a pre-restore safety snapshot is created automatically → confirm restore.
 5. **Expected:** Snapshot restores byte-for-byte with post-restore SHA256 verification.
 
+### Restore Safety Policy
+- **Automatic rollback** inside a failed live transaction always runs immediately to restore the pre-apply snapshot.
+- **Manual restore operations** (`restore_backup`, **Restore Previous Scheme**, **Restore Previous Layout**, and **Restore Snapshot**) never silently modify KDE configuration files while **Safe Mode** is active.
+- **Live restoration** requires **Live Mode** and explicit confirmation (`confirmed=True`). A pre-restore safety snapshot is created automatically before overwriting any KDE config file.
+- If **Safe Mode** is re-enabled while a restore confirmation dialog is open, confirming cancels the restore without writing to disk.
+
 ---
 
 ## 6. Desktop Panel Inspection & Opt-In Live Disposable Panel Test

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import configparser
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
@@ -76,6 +77,11 @@ def test_live_kde_disposable_panel_widget_lifecycle() -> None:
     - Removes the disposable panel and asserts the pre-test and post-test panels strictly match.
     - Never mutates or removes any pre-existing user panels or widgets.
     """
+    if os.environ.get("PLASMAFORGE_LIVE_KDE_TESTS") != "1":
+        pytest.skip(
+            "Set PLASMAFORGE_LIVE_KDE_TESTS=1 on a KDE Plasma 6 session to run disposable live panel edits."
+        )
+
     editor = KdePanelLiveEditor()
     placer = KdeWidgetPlacer(editor)
 

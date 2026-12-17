@@ -550,7 +550,15 @@ class BackupController(QObject):
 
         target = self._restore_target_id
         self._restore_target_id = ""
-        return self.restoreSnapshot(target, force_safe_mode=False)
+        if get_config().safe_mode:
+            self.snapshotOperationCompleted.emit(
+                "Safe Mode active: snapshot restore cancelled because Safe Mode does not modify "
+                "KDE configuration files. Switch to Live Mode to confirm live restoration "
+                "(a pre-restore safety snapshot will be created).",
+                False,
+            )
+            return False
+        return self.restoreSnapshot(target, force_safe_mode=None)
 
     @Slot(str, result=bool)
     def restoreSnapshot(self, snap_id: str, force_safe_mode: Optional[bool] = None) -> bool:

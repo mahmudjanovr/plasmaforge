@@ -1,0 +1,358 @@
+"""Phase 10.1 regression tests for test isolation, live gating, CLI safe mode,
+headless diagnostics, and the Restore Safety Policy.
+"""
+
+from __future__ import annotations
+
+import builtins
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from plasmaforge.core import config as config_mod
+from plasmaforge.core.adapter_boundary import ALLOWED_CONFIG_FILES
+from plasmaforge.core.backup_manager import BackupManager
+from plasmaforge.core.color_scheme_applier import KdeColorSchemeApplier
+from plasmaforge.core.global_theme_applier import GlobalThemeApplier
+from plasmaforge.core.system_info import (
+    SystemInfo,
+    format_diagnostics_report,
+    get_system_info,
+)
+from plasmaforge.core.transaction import ApplyOperation, TransactionalSafetyEngine
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+# ==============================================================================
+# Task 2 — Test Isolation
+# ==============================================================================
+
+
+def test_xdg_and_home_are_isolated_in_tempdir() -> None:
+    """Verify conftest.py isolates HOME and XDG_* inside the system temp dir."""
+    temp_root = Path(tempfile.gettempdir()).resolve()
+
+    for env_var in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        val = os.environ.get(env_var)
+        assert val, f"{env_var} must be set during pytest"
+        resolved = Path(val).resolve()
+        assert resolved.is_relative_to(temp_root), (
+            f"{env_var}={resolved} is not isolated under {temp_root}"
+        )
+
+    assert config_mod.get_default_config_dir().resolve().is_relative_to(temp_root)
+    assert config_mod.get_default_backup_dir().resolve().is_relative_to(temp_root)
+
+    for fname, path in ALLOWED_CONFIG_FILES.items():
+        assert path.resolve().is_relative_to(temp_root), (
+            f"ALLOWED_CONFIG_FILES[{fname!r}]={path} escaped temp isolation"
+        )
+
+
+# ==============================================================================
+# Task 3 — Live Test Gating
+# ==============================================================================
+
+
+def test_disposable_panel_test_is_gated_even_when_dbus_is_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even if a live Plasma 6 D-Bus session is active, disposable panel test skips
+    unless PLASMAFORGE_LIVE_KDE_TESTS=1 is explicitly set.
+    """
+    from tests.test_e2e_desktop_validation import (
+        test_live_kde_disposable_panel_widget_lifecycle,
+    )
+
+    monkeypatch.delenv("PLASMAFORGE_LIVE_KDE_TESTS", raising=False)
+    mock_editor = MagicMock()
+    mock_editor.is_live_dbus_supported.return_value = True
+
+    with patch(
+        "tests.test_e2e_desktop_validation.KdePanelLiveEditor",
+        return_value=mock_editor,
+    ):
+        with pytest.raises(pytest.skip.Exception) as exc_info:
+            test_live_kde_disposable_panel_widget_lifecycle()
+
+    assert "PLASMAFORGE_LIVE_KDE_TESTS=1" in str(exc_info.value)
+    mock_editor.execute_script.assert_not_called()
+
+
+# ==============================================================================
+# Task 4 — CLI Safe Mode
+# ==============================================================================
+
+
+def test_cli_safe_mode_defaults_true_when_no_config_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Launching without --safe-mode and with no saved config keeps Safe Mode ON."""
+    from plasmaforge.main import main
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    config_mod._GLOBAL_CONFIG = None
+
+    observed_safe_mode: list[bool] = []
+
+    def fake_create_app(qt_argv):
+        observed_safe_mode.append(config_mod.get_config().safe_mode)
+        return MagicMock(), MagicMock()
+
+    with patch("plasmaforge.main.create_application", side_effect=fake_create_app):
+        rc = main(["--offscreen"])
+
+    assert rc == 0
+    assert observed_safe_mode == [True]
+
+
+def test_cli_safe_mode_flag_overrides_saved_live_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit --safe-mode overrides a previously saved safe_mode=false config."""
+    from plasmaforge.main import main
+
+    cfg_root = tmp_path / "cfg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_root))
+    cfg_file = cfg_root / "plasmaforge" / "config.json"
+    config_mod.save_config(config_mod.AppConfig(safe_mode=False, dry_run=False), cfg_file)
+    config_mod._GLOBAL_CONFIG = None
+
+    observed: list[tuple[bool, bool]] = []
+
+    def fake_create_app(qt_argv):
+        cfg = config_mod.get_config()
+        observed.append((cfg.safe_mode, cfg.dry_run))
+        return MagicMock(), MagicMock()
+
+    with patch("plasmaforge.main.create_application", side_effect=fake_create_app):
+        rc = main(["--safe-mode", "--offscreen"])
+
+    assert rc == 0
+    assert observed == [(True, True)]
+
+
+# ==============================================================================
+# Task 5 — Headless Diagnostics (Without PySide6)
+# ==============================================================================
+
+
+def test_system_info_reports_not_installed_when_pyside6_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing PySide6 reports 'Not installed' instead of misleading '6.x'."""
+    real_import = builtins.__import__
+
+    def blocking_import(name, *args, **kwargs):
+        if name == "PySide6" or name.startswith("PySide6."):
+            raise ImportError("Simulated missing PySide6")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocking_import)
+    info = get_system_info()
+    assert info.qt_version == "Not installed"
+    assert info.qt_version != "6.x"
+
+    report = format_diagnostics_report(info)
+    assert "Qt Version (PySide6)   : Not installed" in report
+    assert "SAFE MODE ONLY" in report
+    assert "PySide6/Qt GUI runtime: Not installed" in report
+
+
+def test_diagnostics_cli_runs_without_pyside6_in_subprocess() -> None:
+    """run.py --diagnostics succeeds without importing PySide6."""
+    # Use a subprocess that injects a meta_path finder blocking PySide6
+    code = (
+        "import importlib.abc, runpy, sys\n"
+        "class BlockPySide6(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'PySide6' or fullname.startswith('PySide6.'):\n"
+        "            raise ImportError('Blocked for headless test')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, BlockPySide6())\n"
+        "sys.argv = ['run.py', '--diagnostics']\n"
+        "runpy.run_path('run.py', run_name='__main__')\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "PlasmaForge — Read-Only KDE Plasma 6 Environment Diagnostics" in res.stdout
+    assert "Qt Version (PySide6)   : Not installed" in res.stdout
+
+
+# ==============================================================================
+# Task 6 — Restore Safety Policy
+# ==============================================================================
+
+
+def _make_config_and_snapshot(tmp_path: Path, filename: str, original: str, mutated: str):
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    target = cfg_dir / filename
+    target.write_text(original, encoding="utf-8")
+
+    bm = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir)
+    meta = bm.create_snapshot("Initial Baseline")
+
+    target.write_text(mutated, encoding="utf-8")
+    return cfg_dir, target, bm, meta
+
+
+def test_color_scheme_restore_backup_respects_safe_mode_and_confirmation(tmp_path: Path) -> None:
+    cfg_dir, kdeglobals, bm, meta = _make_config_and_snapshot(
+        tmp_path, "kdeglobals", "[General]\nColorScheme=Orig\n", "[General]\nColorScheme=Mod\n"
+    )
+    applier = KdeColorSchemeApplier(
+        backup_manager=bm,
+        safe_mode=True,
+        source_config_dir=cfg_dir,
+        tool_binary="/usr/bin/plasma-apply-colorscheme",
+    )
+
+    # Safe Mode: simulated only, no disk write, no subprocess
+    with patch("subprocess.run") as mock_run:
+        ok, msg = applier.restore_backup(meta.id, target_scheme_id="Orig", confirmed=True)
+    assert ok is True
+    assert "Safe Mode active" in msg
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Mod\n"
+    mock_run.assert_not_called()
+
+    # Live Mode without confirmation: rejected, no disk write
+    applier.safe_mode = False
+    ok_unconf, msg_unconf = applier.restore_backup(meta.id, confirmed=False)
+    assert ok_unconf is False
+    assert "confirmation" in msg_unconf.lower()
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Mod\n"
+
+    # Live Mode with explicit confirmation: restores cleanly
+    ok_live, _ = applier.restore_backup(meta.id, confirmed=True)
+    assert ok_live is True
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Orig\n"
+
+
+def test_global_theme_restore_backup_respects_safe_mode_and_confirmation(tmp_path: Path) -> None:
+    cfg_dir, kdeglobals, bm, meta = _make_config_and_snapshot(
+        tmp_path,
+        "kdeglobals",
+        "[KDE]\nLookAndFeelPackage=org.kde.breeze.desktop\n",
+        "[KDE]\nLookAndFeelPackage=org.kde.modified.desktop\n",
+    )
+    applier = GlobalThemeApplier(
+        backup_manager=bm,
+        safe_mode=True,
+        source_config_dir=cfg_dir,
+        tool_binary="/usr/bin/plasma-apply-lookandfeel",
+    )
+
+    with patch.object(applier, "_execute_apply_command") as mock_exec:
+        ok, msg = applier.restore_backup(meta.id, target_theme_id="org.kde.breeze.desktop", confirmed=True)
+    assert ok is True
+    assert "Safe Mode active" in msg
+    assert "modified" in kdeglobals.read_text(encoding="utf-8")
+    mock_exec.assert_not_called()
+
+    applier.safe_mode = False
+    ok_unconf, msg_unconf = applier.restore_backup(meta.id, confirmed=False)
+    assert ok_unconf is False
+    assert "confirmation" in msg_unconf.lower()
+    assert "modified" in kdeglobals.read_text(encoding="utf-8")
+
+
+def test_controllers_block_restore_when_safe_mode_is_active(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plasmaforge.controllers.backup_controller import BackupController
+    from plasmaforge.controllers.desktop_controller import DesktopController
+    from plasmaforge.controllers.theme_controller import ThemeController
+
+    cfg_dir, kdeglobals, bm, meta = _make_config_and_snapshot(
+        tmp_path, "kdeglobals", "[General]\nColorScheme=Orig\n", "[General]\nColorScheme=Mod\n"
+    )
+
+    # 1. ThemeController.restorePreviousScheme blocked in Safe Mode
+    theme_ctrl = ThemeController()
+    theme_ctrl._applier.backup_manager = bm
+    theme_ctrl._applier.source_config_dir = cfg_dir
+    theme_ctrl._last_backup_id = meta.id
+    theme_ctrl._previous_scheme_id = "Orig"
+    theme_events = []
+    theme_ctrl.restoreFinished.connect(lambda ok, msg: theme_events.append((ok, msg)))
+    monkeypatch.setattr(
+        "plasmaforge.controllers.theme_controller.get_config",
+        lambda: MagicMock(safe_mode=True),
+    )
+    theme_ctrl.restorePreviousScheme()
+    assert theme_events and theme_events[0][0] is False
+    assert "Safe Mode" in theme_events[0][1]
+    assert theme_ctrl._last_backup_id == meta.id
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Mod\n"
+
+    # 2. DesktopController.restorePreviousLayout blocked in Safe Mode
+    desk_ctrl = DesktopController()
+    desk_ctrl._applier.backup_manager = bm
+    desk_ctrl._applier.safety_engine.backup_manager = bm
+    desk_ctrl._applier.safety_engine.source_config_dir = cfg_dir
+    desk_ctrl._last_backup_id = meta.id
+    desk_events = []
+    desk_ctrl.restoreFinished.connect(lambda ok, msg: desk_events.append((ok, msg)))
+    monkeypatch.setattr(
+        "plasmaforge.controllers.desktop_controller.get_config",
+        lambda: MagicMock(safe_mode=True),
+    )
+    desk_ctrl.restorePreviousLayout()
+    assert desk_events and desk_events[0][0] is False
+    assert "Safe Mode" in desk_events[0][1]
+    assert desk_ctrl._last_backup_id == meta.id
+
+    # 3. BackupController.confirmRestore cancelled if Safe Mode re-enabled while modal open
+    bkp_ctrl = BackupController()
+    bkp_ctrl._manager = bm
+    bkp_ctrl._safety_engine.backup_manager = bm
+    bkp_ctrl._safety_engine.source_config_dir = cfg_dir
+    bkp_ctrl._restore_target_id = meta.id
+    bkp_ctrl._show_restore_confirm_dialog = True
+    monkeypatch.setattr(
+        "plasmaforge.controllers.backup_controller.get_config",
+        lambda: MagicMock(safe_mode=True),
+    )
+    assert bkp_ctrl.confirmRestore() is False
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Mod\n"
+
+
+def test_automatic_rollback_still_recovers_failed_live_transaction(tmp_path: Path) -> None:
+    """Automatic rollback inside a failed live transaction continues to work."""
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    kdeglobals = cfg_dir / "kdeglobals"
+    kdeglobals.write_text("[General]\nColorScheme=Original\n", encoding="utf-8")
+
+    bm = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir)
+    engine = TransactionalSafetyEngine(backup_manager=bm, safe_mode=False, source_config_dir=cfg_dir)
+
+    def failing_apply():
+        kdeglobals.write_text("[General]\nColorScheme=Broken\n", encoding="utf-8")
+        return False, "Simulated apply failure"
+
+    op = ApplyOperation(
+        id="test_fail",
+        title="Simulated Failing Apply",
+        description="Tests rollback",
+        affected_files=["kdeglobals"],
+        diff_preview="",
+        apply_fn=failing_apply,
+    )
+    res = engine.execute(op, confirmed=True)
+    assert res.success is False
+    assert res.rolled_back is True
+    assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Original\n"

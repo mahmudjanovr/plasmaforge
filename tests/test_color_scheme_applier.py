@@ -209,9 +209,10 @@ def test_restore_backup(mock_env):
     # Mutate kdeglobals
     kdeglobals.write_text("[MutatedState]\nKey=Changed\n", encoding="utf-8")
 
+    applier.safe_mode = False
     with patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0)
-        ok, msg = applier.restore_backup(meta.id, target_scheme_id="TestNordic")
+        ok, msg = applier.restore_backup(meta.id, target_scheme_id="TestNordic", confirmed=True)
 
         assert ok is True
         assert "Successfully restored" in msg

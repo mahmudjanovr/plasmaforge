@@ -361,20 +361,33 @@ class KdeColorSchemeApplier:
         self,
         backup_id: str,
         target_scheme_id: Optional[str] = None,
+        confirmed: bool = False,
+        force_safe_mode: Optional[bool] = None,
     ) -> tuple[bool, str]:
-        """Restore configuration from a snapshot transactionally and notify session."""
+        """Restore configuration from a snapshot transactionally and notify session.
+
+        Restore Safety Policy:
+        - In Safe Mode (unless explicitly overridden via force_safe_mode=False),
+          this performs a non-destructive simulation and never writes kdeglobals
+          or invokes plasma-apply-colorscheme.
+        - In Live Mode, confirmed=True is required and a pre-restore safety
+          snapshot is created automatically before writing.
+        """
         self.safety_engine.safe_mode = self.safe_mode
         self.safety_engine.source_config_dir = self.source_config_dir
 
         tx_result = self.safety_engine.restore_snapshot_transactionally(
             snap_id=backup_id,
             file_whitelist=["kdeglobals"],
-            confirmed=True,
-            force_safe_mode=False,
+            confirmed=confirmed,
+            force_safe_mode=force_safe_mode,
         )
 
         if not tx_result.success:
             return False, f"Failed to restore backup '{backup_id}': {tx_result.message}"
+
+        if tx_result.is_dry_run:
+            return True, tx_result.message
 
         # If target scheme ID is known and tool is available, re-run tool to notify running apps
         if target_scheme_id and self.tool_binary and Path(self.tool_binary).is_file():
