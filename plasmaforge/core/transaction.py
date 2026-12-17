@@ -413,21 +413,47 @@ class TransactionalSafetyEngine:
                 affected_files=target_files,
             )
 
+        def _run_pre_restore_rollback() -> tuple[bool, str]:
+            try:
+                return self._rollback(pre_restore_meta.id, target_files)
+            except Exception as rb_exc:
+                return False, f"Rollback raised exception ({type(rb_exc).__name__}: {rb_exc})"
+
         # 6. Perform restore
-        restored_ok, restore_msg = self.backup_manager.restore_snapshot(
-            snap_id, file_whitelist=target_files
-        )
+        try:
+            restored_ok, restore_msg = self.backup_manager.restore_snapshot(
+                snap_id, file_whitelist=target_files
+            )
+        except Exception as e:
+            restored_ok, restore_msg = False, f"{type(e).__name__}: {e}"
+
         if not restored_ok:
-            # Rollback to pre-restore snapshot
-            self._rollback(pre_restore_meta.id, target_files)
+            rb_ok, rb_msg = _run_pre_restore_rollback()
+            if rb_ok:
+                return TransactionResult(
+                    success=False,
+                    state=TransactionState.ROLLED_BACK,
+                    message=(
+                        f"Snapshot restore failed ({restore_msg}). "
+                        f"Configuration was rolled back to pre-restore state (backup: {pre_restore_meta.id})."
+                    ),
+                    operation_id=f"restore_{snap_id}",
+                    affected_files=target_files,
+                    backup_id=pre_restore_meta.id,
+                    rolled_back=True,
+                )
             return TransactionResult(
                 success=False,
-                state=TransactionState.ROLLED_BACK,
-                message=f"Snapshot restore failed ({restore_msg}). Configuration was rolled back to pre-restore state.",
+                state=TransactionState.ROLLBACK_FAILED,
+                message=(
+                    f"CRITICAL: Snapshot restore failed ({restore_msg}) "
+                    f"AND rollback failed ({rb_msg}). Backup ID: {pre_restore_meta.id}."
+                ),
                 operation_id=f"restore_{snap_id}",
                 affected_files=target_files,
                 backup_id=pre_restore_meta.id,
-                rolled_back=True,
+                rolled_back=False,
+                rollback_error=rb_msg,
             )
 
         # 7. Post-restore verification: verify restored files match the snapshot files
@@ -436,17 +462,45 @@ class TransactionalSafetyEngine:
             snap_file = snap_files_dir / fname
             live_file = self.source_config_dir / fname
             if snap_file.is_file() and live_file.is_file():
-                if _compute_sha256(live_file) != _compute_sha256(snap_file):
-                    # Verification failed: rollback!
-                    self._rollback(pre_restore_meta.id, target_files)
+                try:
+                    mismatch = _compute_sha256(live_file) != _compute_sha256(snap_file)
+                    verify_err = (
+                        f"Post-restore verification failed on '{fname}'"
+                        if mismatch
+                        else ""
+                    )
+                except Exception as e:
+                    verify_err = (
+                        f"Post-restore verification error on '{fname}' ({type(e).__name__}: {e})"
+                    )
+
+                if verify_err:
+                    rb_ok, rb_msg = _run_pre_restore_rollback()
+                    if rb_ok:
+                        return TransactionResult(
+                            success=False,
+                            state=TransactionState.ROLLED_BACK,
+                            message=(
+                                f"{verify_err}. "
+                                f"Configuration was rolled back to pre-restore state (backup: {pre_restore_meta.id})."
+                            ),
+                            operation_id=f"restore_{snap_id}",
+                            affected_files=target_files,
+                            backup_id=pre_restore_meta.id,
+                            rolled_back=True,
+                        )
                     return TransactionResult(
                         success=False,
-                        state=TransactionState.ROLLED_BACK,
-                        message=f"Post-restore verification failed on '{fname}'. Configuration was rolled back to pre-restore state.",
+                        state=TransactionState.ROLLBACK_FAILED,
+                        message=(
+                            f"CRITICAL: {verify_err} "
+                            f"AND rollback failed ({rb_msg}). Backup ID: {pre_restore_meta.id}."
+                        ),
                         operation_id=f"restore_{snap_id}",
                         affected_files=target_files,
                         backup_id=pre_restore_meta.id,
-                        rolled_back=True,
+                        rolled_back=False,
+                        rollback_error=rb_msg,
                     )
 
         # 8. Commit

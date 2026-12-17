@@ -408,3 +408,169 @@ def test_backup_controller_restore_workflow(mock_safety_env, monkeypatch):
     ok = ctrl.confirmRestore()
     assert ok is True
     assert ctrl.showRestoreConfirmDialog is False
+
+
+def test_restore_snapshot_false_with_rollback_success(mock_safety_env):
+    """Restore returning False with successful rollback returns ROLLED_BACK."""
+    engine = mock_safety_env["engine"]
+    bm = mock_safety_env["backup_manager"]
+    kdeglobals = mock_safety_env["kdeglobals"]
+
+    kdeglobals.write_text("[Target]\nKey=1\n", encoding="utf-8")
+    meta = bm.create_snapshot("Target Snapshot")
+    kdeglobals.write_text("[Current]\nKey=2\n", encoding="utf-8")
+
+    real_restore = bm.restore_snapshot
+
+    def restore_side_effect(snap_id, file_whitelist=None):
+        if snap_id == meta.id:
+            kdeglobals.write_text("[Partial]\n", encoding="utf-8")
+            return False, "Simulated restore write error"
+        return real_restore(snap_id, file_whitelist=file_whitelist)
+
+    bm.restore_snapshot = MagicMock(side_effect=restore_side_effect)
+
+    result = engine.restore_snapshot_transactionally(
+        snap_id=meta.id,
+        file_whitelist=["kdeglobals"],
+        confirmed=True,
+        force_safe_mode=False,
+    )
+
+    assert result.success is False
+    assert result.state == TransactionState.ROLLED_BACK
+    assert result.rolled_back is True
+    assert result.rollback_error is None
+    assert "Simulated restore write error" in result.message
+    assert kdeglobals.read_text(encoding="utf-8") == "[Current]\nKey=2\n"
+
+
+def test_restore_snapshot_false_with_rollback_failure(mock_safety_env):
+    """Restore returning False AND rollback failing returns ROLLBACK_FAILED with both errors."""
+    engine = mock_safety_env["engine"]
+    bm = mock_safety_env["backup_manager"]
+    meta = bm.create_snapshot("Target Snapshot")
+
+    bm.restore_snapshot = MagicMock(
+        side_effect=[
+            (False, "Primary restore failed"),
+            (False, "Pre-restore rollback disk full"),
+        ]
+    )
+
+    result = engine.restore_snapshot_transactionally(
+        snap_id=meta.id,
+        file_whitelist=["kdeglobals"],
+        confirmed=True,
+        force_safe_mode=False,
+    )
+
+    assert result.success is False
+    assert result.state == TransactionState.ROLLBACK_FAILED
+    assert result.rolled_back is False
+    assert result.rollback_error is not None
+    assert "Pre-restore rollback disk full" in result.rollback_error
+    assert "CRITICAL:" in result.message
+    assert "Primary restore failed" in result.message
+    assert "Pre-restore rollback disk full" in result.message
+
+
+def test_restore_snapshot_oserror_with_rollback_success(mock_safety_env):
+    """Restore raising OSError with successful rollback returns ROLLED_BACK and preserves error."""
+    engine = mock_safety_env["engine"]
+    bm = mock_safety_env["backup_manager"]
+    kdeglobals = mock_safety_env["kdeglobals"]
+
+    kdeglobals.write_text("[Target]\nKey=1\n", encoding="utf-8")
+    meta = bm.create_snapshot("Target Snapshot")
+    kdeglobals.write_text("[Current]\nKey=2\n", encoding="utf-8")
+
+    real_restore = bm.restore_snapshot
+
+    def restore_side_effect(snap_id, file_whitelist=None):
+        if snap_id == meta.id:
+            kdeglobals.write_text("[CorruptHalfWrite]\n", encoding="utf-8")
+            raise OSError("No space left on device")
+        return real_restore(snap_id, file_whitelist=file_whitelist)
+
+    bm.restore_snapshot = MagicMock(side_effect=restore_side_effect)
+
+    result = engine.restore_snapshot_transactionally(
+        snap_id=meta.id,
+        file_whitelist=["kdeglobals"],
+        confirmed=True,
+        force_safe_mode=False,
+    )
+
+    assert result.success is False
+    assert result.state == TransactionState.ROLLED_BACK
+    assert result.rolled_back is True
+    assert result.rollback_error is None
+    assert "OSError" in result.message
+    assert "No space left on device" in result.message
+    assert kdeglobals.read_text(encoding="utf-8") == "[Current]\nKey=2\n"
+
+
+def test_restore_snapshot_permission_error_with_rollback_failure(mock_safety_env):
+    """Restore raising PermissionError AND rollback failing returns ROLLBACK_FAILED."""
+    engine = mock_safety_env["engine"]
+    bm = mock_safety_env["backup_manager"]
+    meta = bm.create_snapshot("Target Snapshot")
+
+    bm.restore_snapshot = MagicMock(
+        side_effect=[
+            PermissionError("Read-only kdeglobals"),
+            PermissionError("Cannot restore pre-restore backup"),
+        ]
+    )
+
+    result = engine.restore_snapshot_transactionally(
+        snap_id=meta.id,
+        file_whitelist=["kdeglobals"],
+        confirmed=True,
+        force_safe_mode=False,
+    )
+
+    assert result.success is False
+    assert result.state == TransactionState.ROLLBACK_FAILED
+    assert result.rolled_back is False
+    assert result.rollback_error is not None
+    assert "PermissionError" in result.rollback_error
+    assert "Cannot restore pre-restore backup" in result.rollback_error
+    assert "CRITICAL:" in result.message
+    assert "Read-only kdeglobals" in result.message
+
+
+def test_restore_post_verification_failure_with_rollback_failure(mock_safety_env):
+    """Post-restore SHA256 mismatch AND rollback failure returns ROLLBACK_FAILED."""
+    engine = mock_safety_env["engine"]
+    bm = mock_safety_env["backup_manager"]
+    kdeglobals = mock_safety_env["kdeglobals"]
+
+    kdeglobals.write_text("[Target]\nKey=1\n", encoding="utf-8")
+    meta = bm.create_snapshot("Target Snapshot")
+    kdeglobals.write_text("[Current]\nKey=2\n", encoding="utf-8")
+
+    def restore_side_effect(snap_id, file_whitelist=None):
+        if snap_id == meta.id:
+            # Succeed but write mismatched bytes so post-restore SHA256 check fails
+            kdeglobals.write_text("[Mismatched]\n", encoding="utf-8")
+            return True, "Restored"
+        return False, "Rollback I/O failure"
+
+    bm.restore_snapshot = MagicMock(side_effect=restore_side_effect)
+
+    result = engine.restore_snapshot_transactionally(
+        snap_id=meta.id,
+        file_whitelist=["kdeglobals"],
+        confirmed=True,
+        force_safe_mode=False,
+    )
+
+    assert result.success is False
+    assert result.state == TransactionState.ROLLBACK_FAILED
+    assert result.rolled_back is False
+    assert result.rollback_error is not None
+    assert "Rollback I/O failure" in result.rollback_error
+    assert "CRITICAL:" in result.message
+    assert "Post-restore verification failed on 'kdeglobals'" in result.message
