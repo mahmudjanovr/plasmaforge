@@ -268,10 +268,15 @@ def test_isolated_desktop_layout_apply_and_restore(tmp_path: Path) -> None:
     appletsrc.write_text(initial_appletsrc, encoding="utf-8")
 
     bm = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir)
+    from unittest.mock import MagicMock
+
+    mock_editor = MagicMock(spec=KdePanelLiveEditor)
+    mock_editor.is_live_dbus_supported.return_value = False
     applier = DesktopLayoutApplier(
         backup_manager=bm,
         safe_mode=True,
         source_config_dir=cfg_dir,
+        live_editor=mock_editor,
     )
 
     draft = DesktopLayout(
@@ -372,8 +377,14 @@ def test_isolated_backup_restore_all_allowlisted_kde_configs(tmp_path: Path) -> 
 def test_real_kde_plasma6_read_only_environment_probe() -> None:
     """Read-only probe verifying KDE Plasma 6 CLI & D-Bus tooling on a real Plasma 6 host.
 
-    Automatically skipped on non-KDE hosts; never modifies live desktop state.
+    Requires BOTH an active Plasma 6 D-Bus session AND `PLASMAFORGE_LIVE_KDE_TESTS=1`.
+    Never modifies live desktop state.
     """
+    if os.environ.get("PLASMAFORGE_LIVE_KDE_TESTS") != "1":
+        pytest.skip(
+            "Set PLASMAFORGE_LIVE_KDE_TESTS=1 on a KDE Plasma 6 session to run live D-Bus checks."
+        )
+
     editor = KdePanelLiveEditor()
     if not editor.is_live_dbus_supported():
         pytest.skip("Not running inside a live KDE Plasma 6 D-Bus session.")

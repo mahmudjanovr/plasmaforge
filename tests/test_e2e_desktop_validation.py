@@ -141,6 +141,11 @@ def test_live_kde_disposable_panel_widget_lifecycle() -> None:
 
 def test_live_desktop_containment_enumeration_without_mutation() -> None:
     """Verify safe read-only enumeration of live desktop containments and applets."""
+    if os.environ.get("PLASMAFORGE_LIVE_KDE_TESTS") != "1":
+        pytest.skip(
+            "Set PLASMAFORGE_LIVE_KDE_TESTS=1 on a KDE Plasma 6 session to run live D-Bus checks."
+        )
+
     editor = KdePanelLiveEditor()
     placer = KdeWidgetPlacer(editor)
 

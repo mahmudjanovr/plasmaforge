@@ -106,7 +106,11 @@ class BackupManager:
         self.source_config_dir = source_config_dir or (Path.home() / ".config")
         self.backup_root.mkdir(parents=True, exist_ok=True)
 
-    def create_snapshot(self, description: str = "Manual Safe Snapshot") -> SnapshotMetadata:
+    def create_snapshot(
+        self,
+        description: str = "Manual Safe Snapshot",
+        plasma_version: Optional[str] = None,
+    ) -> SnapshotMetadata:
         """Create a sandboxed copy of existing KDE config files with cryptographic manifest."""
         now = datetime.now(timezone.utc)
         base_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}"
@@ -140,7 +144,7 @@ class BackupManager:
             id=snap_id,
             created_at=now.isoformat(),
             description=description,
-            plasma_version=detect_plasma_version(),
+            plasma_version=plasma_version if plasma_version is not None else detect_plasma_version(),
             file_count=len(copied_entries),
             total_size_bytes=total_size,
             files=copied_entries,

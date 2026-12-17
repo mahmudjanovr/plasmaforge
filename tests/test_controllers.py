@@ -94,22 +94,25 @@ def test_theme_controller_workflow(
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
 
     ctrl = ThemeController(storage_dir=tmp_path / "presets")
+    ctrl._inspector.kdeglobals_path = cfg_dir / "kdeglobals"
     ctrl._applier.source_config_dir = cfg_dir
     ctrl._applier.backup_manager = BackupManager(
         backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir
     )
     ctrl._applier.safety_engine.backup_manager = ctrl._applier.backup_manager
     ctrl._applier.safety_engine.source_config_dir = cfg_dir
+    ctrl.refresh()
 
     assert len(ctrl.colorSchemes) >= 2
-    assert ctrl.activeSchemeId != ""
+    assert ctrl.activeSchemeId == "BreezeDark"
 
-    # Test scheme selection: choose a non-active scheme if available
+    # Test scheme selection: choose our non-active isolated scheme
     target_idx = 0
     for idx, s in enumerate(ctrl.colorSchemes):
-        if not s.get("is_active"):
+        if s.get("id") == "NordicTest" or not s.get("is_active"):
             target_idx = idx
-            break
+            if s.get("id") == "NordicTest":
+                break
     ctrl.selectScheme(target_idx)
     assert ctrl.selectedSchemeIndex == target_idx
     selected = ctrl.selectedScheme

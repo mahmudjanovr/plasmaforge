@@ -255,9 +255,15 @@ class KdeColorSchemeApplier:
                 or (file_path and file_path.stem.lower() == current_active.lower())
             )
         ):
+            msg = (
+                f"Safe Mode active: Color scheme '{scheme_id}' is already set as the active theme. "
+                "Live desktop session was not modified."
+                if is_safe
+                else f"Color scheme '{scheme_id}' is already set as the active theme."
+            )
             return ApplyResult(
                 success=True,
-                message=f"Color scheme '{scheme_id}' is already set as the active theme.",
+                message=msg,
                 scheme_id=scheme_id,
                 diff_preview=diff_text,
                 is_dry_run=is_safe,

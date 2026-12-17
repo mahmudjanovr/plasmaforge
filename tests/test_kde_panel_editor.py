@@ -412,7 +412,11 @@ def test_controller_apply_and_restore_workflow(mock_appletsrc):
         live_editor=mock_editor,
     )
 
-    ctrl = DesktopController(applier=applier)
+    from plasmaforge.core.desktop_inspector import DesktopLayoutInspector
+
+    inspector = DesktopLayoutInspector(config_dir=mock_appletsrc["config_dir"])
+    inspector._try_inspect_dbus_layout = MagicMock(return_value=None)  # type: ignore[method-assign]
+    ctrl = DesktopController(applier=applier, inspector=inspector)
     ctrl.selectPanel("47")
     ctrl.setSelectedPanelThickness(52)
 

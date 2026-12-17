@@ -356,3 +356,147 @@ def test_automatic_rollback_still_recovers_failed_live_transaction(tmp_path: Pat
     assert res.success is False
     assert res.rolled_back is True
     assert kdeglobals.read_text(encoding="utf-8") == "[General]\nColorScheme=Original\n"
+
+
+# ==============================================================================
+# Phase 10.2 — Real Arch Linux / KDE Plasma 6 Regression Tests
+# ==============================================================================
+
+
+def test_safe_mode_dry_run_never_invokes_plasmashell_when_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Safe Mode dry run must not invoke plasmashell --version even when installed."""
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "kdeglobals").write_text("[General]\nColorScheme=BreezeDark\n", encoding="utf-8")
+
+    schemes_dir = tmp_path / "color-schemes"
+    schemes_dir.mkdir()
+    (schemes_dir / "NordicTest.colors").write_text(
+        "[General]\nName=Nordic Test\n\n[Colors:Window]\nBackgroundNormal=46,52,64\n",
+        encoding="utf-8",
+    )
+
+    bm = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir)
+    applier = KdeColorSchemeApplier(
+        backup_manager=bm,
+        safe_mode=True,
+        source_config_dir=cfg_dir,
+        tool_binary="",
+    )
+    applier.scheme_dirs = [schemes_dir]
+
+    # Simulate plasmashell being installed on Arch Linux
+    monkeypatch.setattr("shutil.which", lambda cmd: f"/usr/bin/{cmd}" if cmd == "plasmashell" else None)
+
+    with patch("subprocess.run") as mock_run:
+        res = applier.apply_scheme("NordicTest")
+
+    mock_run.assert_not_called()
+    assert res.success is True
+    assert res.is_dry_run is True
+    assert "Safe Mode active" in res.message
+
+
+def test_color_scheme_already_active_message_includes_safe_mode_when_safe(tmp_path: Path) -> None:
+    """Idempotent already-active result preserves Safe Mode messaging contract."""
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "kdeglobals").write_text("[General]\nColorScheme=BreezeDark\n", encoding="utf-8")
+
+    schemes_dir = tmp_path / "color-schemes"
+    schemes_dir.mkdir()
+    (schemes_dir / "BreezeDark.colors").write_text(
+        "[General]\nName=Breeze Dark\n", encoding="utf-8"
+    )
+
+    bm = BackupManager(backup_root=tmp_path / "snapshots", source_config_dir=cfg_dir)
+    applier = KdeColorSchemeApplier(backup_manager=bm, safe_mode=True, source_config_dir=cfg_dir)
+    applier.scheme_dirs = [schemes_dir]
+
+    res_safe = applier.apply_scheme("BreezeDark", force_safe_mode=True)
+    assert res_safe.success is True
+    assert res_safe.is_dry_run is True
+    assert "Safe Mode active" in res_safe.message
+    assert "already set as the active theme" in res_safe.message
+
+    res_live = applier.apply_scheme("BreezeDark", force_safe_mode=False)
+    assert res_live.success is True
+    assert res_live.is_dry_run is False
+    assert "Safe Mode" not in res_live.message
+    assert "already set as the active theme" in res_live.message
+
+
+def test_desktop_controller_select_panel_edits_matching_draft_not_unrelated_live_panel(
+    qapp, tmp_path: Path
+) -> None:
+    """Selecting containment '47' must edit draft top_panel '47', not fall back to an unrelated bottom live panel."""
+    from plasmaforge.controllers.desktop_controller import DesktopController
+    from plasmaforge.core.desktop_inspector import (
+        DesktopLayoutInspector,
+        DetectedPanelInfo,
+        LiveDesktopState,
+    )
+    from plasmaforge.core.desktop_layout import DesktopLayoutApplier
+    from plasmaforge.core.kde_panel_editor import KdePanelLiveEditor
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    appletsrc = cfg_dir / "plasma-org.kde.plasma.desktop-appletsrc"
+    appletsrc.write_text(
+        "[Containments][47]\nplugin=org.kde.panel\nlocation=3\nthickness=32\nvisibility=0\n\n"
+        "[Containments][61]\nplugin=org.kde.panel\nlocation=4\nthickness=48\nvisibility=2\n",
+        encoding="utf-8",
+    )
+
+    mock_editor = MagicMock(spec=KdePanelLiveEditor)
+    mock_editor.is_live_dbus_supported.return_value = False
+    applier = DesktopLayoutApplier(
+        backup_manager=BackupManager(backup_root=tmp_path / "snaps", source_config_dir=cfg_dir),
+        safe_mode=True,
+        source_config_dir=cfg_dir,
+        live_editor=mock_editor,
+    )
+
+    # Simulate a live inspector returning an unrelated bottom panel #99 (like a real desktop)
+    fake_inspector = MagicMock(spec=DesktopLayoutInspector)
+    fake_inspector.inspect_desktop.return_value = LiveDesktopState(
+        timestamp="2026-01-01T00:00:00+00:00",
+        plasma_version="6.8.4",
+        session_type="wayland",
+        distribution="Arch Linux",
+        displays=[],
+        panels=[
+            DetectedPanelInfo(
+                id="p_99", containment_id="99", position="bottom", thickness=44, visibility="always_visible"
+            )
+        ],
+    )
+
+    ctrl = DesktopController(applier=applier, inspector=fake_inspector)
+    ctrl.selectPanel("47")
+    ctrl.setSelectedPanelThickness(52)
+
+    assert ctrl._draft_layout.top_panel.thickness == 52
+    assert ctrl._draft_layout.dock.thickness == 48
+
+
+def test_read_only_live_dbus_tests_require_opt_in_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All real KDE D-Bus tests skip unless PLASMAFORGE_LIVE_KDE_TESTS=1 is set."""
+    from tests.test_e2e_desktop_validation import (
+        test_live_desktop_containment_enumeration_without_mutation,
+    )
+    from tests.test_kde_plasma6_integration import (
+        test_real_kde_plasma6_read_only_environment_probe,
+    )
+
+    monkeypatch.delenv("PLASMAFORGE_LIVE_KDE_TESTS", raising=False)
+    for fn in (
+        test_live_desktop_containment_enumeration_without_mutation,
+        test_real_kde_plasma6_read_only_environment_probe,
+    ):
+        with pytest.raises(pytest.skip.Exception) as exc_info:
+            fn()
+        assert "PLASMAFORGE_LIVE_KDE_TESTS=1" in str(exc_info.value)
+

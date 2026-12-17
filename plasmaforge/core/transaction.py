@@ -172,7 +172,8 @@ class TransactionalSafetyEngine:
         if is_safe:
             # Create verified simulation snapshot to ensure backup subsystem is functional
             sim_meta = self.backup_manager.create_snapshot(
-                f"Safe Mode Simulation: {operation.title}"
+                f"Safe Mode Simulation: {operation.title}",
+                plasma_version="Safe Mode",
             )
             return TransactionResult(
                 success=True,

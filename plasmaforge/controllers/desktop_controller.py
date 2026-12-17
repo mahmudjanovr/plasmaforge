@@ -79,8 +79,15 @@ class DesktopController(QObject):
         self._config = get_config()
         self._backup_manager = BackupManager()
 
-        self._detector = detector or DesktopEnvironmentDetector()
-        self._inspector = inspector or DesktopLayoutInspector(detector=self._detector)
+        inspector_config_dir = (
+            applier.source_config_dir
+            if applier is not None and hasattr(applier, "source_config_dir") and applier.source_config_dir
+            else None
+        )
+        self._detector = detector or DesktopEnvironmentDetector(config_dir=inspector_config_dir)
+        self._inspector = inspector or DesktopLayoutInspector(
+            config_dir=inspector_config_dir, detector=self._detector
+        )
         self._catalog_service = catalog_service or WidgetCatalogService()
         self._preset_manager = preset_manager or LayoutPresetManager()
 
@@ -424,6 +431,12 @@ class DesktopController(QObject):
         return self._live_state.panels[0]
 
     def _get_selected_draft_config(self) -> Optional[PanelConfig]:
+        if self._selected_panel_id:
+            if self._draft_layout.top_panel.containment_id == self._selected_panel_id:
+                return self._draft_layout.top_panel
+            if self._draft_layout.dock.containment_id == self._selected_panel_id:
+                return self._draft_layout.dock
+
         live_p = self._get_selected_live_panel()
         if not live_p:
             return self._draft_layout.top_panel

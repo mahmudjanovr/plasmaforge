@@ -62,10 +62,16 @@ plugin=org.kde.plasma.icontasks
     backup_dir = tmp_path / "snapshots"
     bm = BackupManager(backup_root=backup_dir, source_config_dir=config_dir)
 
+    from plasmaforge.core.kde_panel_editor import KdePanelLiveEditor
+
+    mock_editor = MagicMock(spec=KdePanelLiveEditor)
+    mock_editor.is_live_dbus_supported.return_value = False
+
     applier = DesktopLayoutApplier(
         backup_manager=bm,
         safe_mode=True,
         source_config_dir=config_dir,
+        live_editor=mock_editor,
     )
 
     return {
