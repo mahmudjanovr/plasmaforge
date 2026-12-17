@@ -73,3 +73,57 @@ def test_format_diagnostics_report_contains_all_required_sections() -> None:
     assert "PlasmaShell D-Bus" in report
     assert "KDE Configuration Directory" in report
 
+
+def test_missing_kf6_config_does_not_block_live_mode_readiness(monkeypatch) -> None:
+    """Absence of kf6-config (not packaged on Arch Linux) must not block Live Mode readiness."""
+    from unittest.mock import MagicMock
+
+    from plasmaforge.core.system_info import (
+        detect_frameworks_version,
+        format_diagnostics_report,
+    )
+
+    required_tools = {
+        "plasmashell",
+        "plasma-apply-colorscheme",
+        "plasma-apply-lookandfeel",
+        "kwriteconfig6",
+        "kreadconfig6",
+        "qdbus6",
+    }
+
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: f"/usr/bin/{cmd}" if cmd in required_tools else None,
+    )
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    monkeypatch.setattr(
+        "subprocess.check_output",
+        lambda args, **kwargs: "plasmashell 6.8.4" if "plasmashell" in args[0] else "kreadconfig6 6.12.0",
+    )
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda args, **kwargs: MagicMock(returncode=0, stdout="", stderr=""),
+    )
+
+    # Frameworks version still resolves via kreadconfig6 without kf6-config
+    assert detect_frameworks_version() == "6.12.0"
+
+    info = get_system_info()
+    assert "kf6-config" not in info.tools_available
+    assert set(info.tools_available.keys()) == required_tools
+    assert info.missing_tools() == []
+
+    report = format_diagnostics_report(info)
+    assert "READY for Live Mode KDE Plasma 6 Wayland validation." in report
+    assert "kf6-config" not in report
+    assert "KDE Frameworks Version : 6.12.0" in report
+
+    # Real required utilities remain strictly enforced
+    info.tools_available["qdbus6"] = False
+    report_missing = format_diagnostics_report(info)
+    assert "SAFE MODE ONLY" in report_missing
+    assert "qdbus6" in report_missing
+
+

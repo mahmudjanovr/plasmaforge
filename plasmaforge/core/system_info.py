@@ -245,7 +245,6 @@ def get_system_info(kdeglobals_path: Optional[Path] = None) -> SystemInfo:
         "kwriteconfig6": bool(shutil.which("kwriteconfig6")),
         "kreadconfig6": bool(shutil.which("kreadconfig6")),
         "qdbus6": bool(shutil.which("qdbus6")),
-        "kf6-config": bool(shutil.which("kf6-config")),
     }
 
     dbus_available, plasmashell_dbus_ready = detect_dbus_status()

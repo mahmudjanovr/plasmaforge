@@ -19,7 +19,7 @@ Confirm the output reports:
 - `KDE Plasma Version : 6.x.y (Plasma 6 detected: yes)`
 - `KDE Frameworks Version : 6.x.y`
 - `PlasmaShell D-Bus : ready`
-- All 7 utilities (`plasmashell`, `plasma-apply-colorscheme`, `plasma-apply-lookandfeel`, `kwriteconfig6`, `kreadconfig6`, `qdbus6`, `kf6-config`) marked `INSTALLED`
+- All 6 utilities (`plasmashell`, `plasma-apply-colorscheme`, `plasma-apply-lookandfeel`, `kwriteconfig6`, `kreadconfig6`, `qdbus6`) marked `INSTALLED`
 - `~/.config/kdeglobals`, `~/.config/plasmarc`, `~/.config/plasma-org.kde.plasma.desktop-appletsrc` marked `present`
 
 Record your initial desktop state read-only:
