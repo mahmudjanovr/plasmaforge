@@ -39,6 +39,8 @@ def _is_valid_https_url(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "https" or not parsed.netloc:
         return False
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
+        return False
     if port is not None and not (1 <= port <= 65535):
         return False
     hostname = parsed.hostname

@@ -4553,6 +4553,629 @@ def test_c2_aud3_descriptor_pinned_post_install_immune_to_ancestor_swap(tmp_path
     assert (moved_parent / "look-and-feel" / "org.c2.pinned" / "metadata.json").is_file()
 
 
+# ==============================================================================
+# Phase 11.2.2-A.5.1c.3-Bounded Remediation Regression Tests (P1, P2, P3, P4, P6)
+# ==============================================================================
+
+
+def test_c3b_p1_https_only_proxy_handler_direct_connect_env_redirects_and_downgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1 / R-1: Verify _HTTPSOnlyProxyHandler supports direct HTTPS, HTTP CONNECT proxy,
+    documents/verifies stdlib https:// proxy plaintext-CONNECT limitation, honors
+    https_proxy/HTTPS_PROXY/no_proxy/NO_PROXY dynamically on reused openers, routes
+    HTTPS->HTTPS redirects through proxy, rejects HTTPS->HTTP downgrades, and rejects
+    HTTP origins even when http_proxy & https_proxy are set."""
+    import email.message
+    import io
+    import socket
+    import threading
+    import urllib.error
+    import urllib.request
+    import urllib.response
+
+    from plasmaforge.core.theme_installer import (
+        ThemeDownloader,
+        ThemeInstallationError,
+        ThemeSecurityViolationError,
+        _HTTPSOnlyProxyHandler,
+        _RejectUnsupportedSchemeHandler,
+        _StrictHTTPSRedirectHandler,
+        build_strict_https_opener,
+    )
+
+    # Clear proxy env vars first for baseline checks
+    for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+
+    # 1. Verify handler allowlist: _HTTPSOnlyProxyHandler installed, binds ONLY https_open (never http_open/ftp_open)
+    opener = build_strict_https_opener()
+    proxy_handlers = [h for h in opener.handlers if isinstance(h, _HTTPSOnlyProxyHandler)]
+    assert len(proxy_handlers) == 1
+    ph = proxy_handlers[0]
+    assert hasattr(ph, "https_open")
+    for forbidden_method in ("http_open", "ftp_open", "file_open", "data_open"):
+        assert not hasattr(ph, forbidden_method), f"Unexpected method {forbidden_method} on _HTTPSOnlyProxyHandler"
+    assert "http" not in opener.handle_open
+    assert "ftp" not in opener.handle_open
+    assert "file" not in opener.handle_open
+
+    # Helper: local TCP listener recording raw incoming bytes (e.g. HTTP CONNECT lines)
+    def _start_capture_proxy(response_bytes: bytes = b"HTTP/1.1 502 Bad Gateway\r\n\r\n"):
+        captured: list[bytes] = []
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(5)
+        srv.settimeout(2.0)
+        stop_ev = threading.Event()
+
+        def _accept_loop():
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.settimeout(1.0)
+                    data = conn.recv(4096)
+                    if data:
+                        captured.append(data)
+                    conn.sendall(response_bytes)
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        t = threading.Thread(target=_accept_loop, daemon=True)
+        t.start()
+        return srv, port, captured, stop_ev, t
+
+    # 2. Direct HTTPS (no proxy env): _HTTPSOnlyProxyHandler returns None and does not set proxy
+    req_direct = urllib.request.Request("https://direct.example.invalid/theme.tar.gz")
+    assert ph.https_open(req_direct) is None
+    assert req_direct.host == "direct.example.invalid"
+
+    # 3. HTTPS through an HTTP CONNECT proxy (reusing the SAME opener constructed before env was set)
+    srv, port, captured, stop_ev, thread = _start_capture_proxy()
+    try:
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{port}")
+        with pytest.raises((urllib.error.URLError, OSError)):
+            opener.open("https://origin.example.invalid/theme.tar.gz", timeout=2.0)
+        assert len(captured) == 1
+        assert captured[0].startswith(b"CONNECT origin.example.invalid:443 HTTP/1.")
+
+        # 4. HTTPS proxy endpoint stdlib limitation: https:// proxy URL still sends plaintext CONNECT
+        captured.clear()
+        monkeypatch.delenv("https_proxy", raising=False)
+        monkeypatch.setenv("HTTPS_PROXY", f"https://127.0.0.1:{port}")
+        with pytest.raises((urllib.error.URLError, OSError)):
+            opener.open("https://tlsproxy-test.example.invalid/theme.tar.gz", timeout=2.0)
+        assert len(captured) == 1
+        assert captured[0].startswith(b"CONNECT tlsproxy-test.example.invalid:443 HTTP/1.")
+
+        # 5. no_proxy / NO_PROXY bypasses proxy for matching hosts
+        captured.clear()
+        monkeypatch.setenv("NO_PROXY", "bypass.example.invalid")
+        req_bypass = urllib.request.Request("https://bypass.example.invalid/pkg.tar.gz")
+        assert ph.https_open(req_bypass) is None
+        assert req_bypass.host == "bypass.example.invalid"
+        assert captured == []
+
+        # Unsupported proxy scheme rejected cleanly
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.setenv("HTTPS_PROXY", "ftp://127.0.0.1:2121")
+        with pytest.raises(ThemeSecurityViolationError):
+            opener.open("https://origin.example.invalid/theme.tar.gz", timeout=1.0)
+
+        # 6. HTTP origin rejected even when BOTH http_proxy and https_proxy are configured
+        captured.clear()
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+        dl = ThemeDownloader(timeout=2.0)
+        out_http = tmp_path / "must_not_exist.tar.gz"
+        with pytest.raises(ThemeSecurityViolationError):
+            dl.download_to_file("http://origin.example.invalid/theme.tar.gz", out_http)
+        with pytest.raises(ThemeSecurityViolationError):
+            opener.open("http://origin.example.invalid/theme.tar.gz", timeout=1.0)
+        assert captured == []
+        assert not out_http.exists()
+    finally:
+        stop_ev.set()
+        srv.close()
+        thread.join(timeout=2.0)
+
+    # 7. HTTPS->HTTPS redirects through proxy & HTTPS->HTTP downgrade rejection through proxy
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:8888")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:8888")
+
+    observed_hops: list[tuple[str, str]] = []
+
+    def _build_proxy_redirect_opener(routes: dict[str, tuple[int, dict[str, str], bytes]]):
+        class _RecordingHTTPSHandler(urllib.request.BaseHandler):
+            handler_order = 500
+
+            def https_open(self, req):
+                observed_hops.append((req.full_url, req.host))
+                code, hdrs, body = routes[req.full_url]
+                msg = email.message.Message()
+                for k, v in hdrs.items():
+                    msg[k] = v
+                resp = urllib.response.addinfourl(io.BytesIO(body), msg, req.full_url, code=code)
+                resp.msg = "OK" if code == 200 else "Redirect"
+                return resp
+
+        op = urllib.request.OpenerDirector()
+        op.add_handler(_HTTPSOnlyProxyHandler())
+        op.add_handler(_RecordingHTTPSHandler())
+        op.add_handler(_StrictHTTPSRedirectHandler(max_redirects=5))
+        op.add_handler(urllib.request.HTTPDefaultErrorHandler())
+        op.add_handler(urllib.request.HTTPErrorProcessor())
+        op.add_handler(_RejectUnsupportedSchemeHandler())
+        return op
+
+    # 7a. HTTPS -> HTTPS redirect routes BOTH hops through the configured HTTPS proxy
+    ok_routes = {
+        "https://start.invalid/go": (302, {"Location": "https://cdn.invalid/final.tar.gz"}, b""),
+        "https://cdn.invalid/final.tar.gz": (200, {"Content-Length": "9"}, b"PROXIED!!"),
+    }
+    dl_proxied = ThemeDownloader(opener=_build_proxy_redirect_opener(ok_routes))
+    out_proxied = tmp_path / "proxied_ok.archive"
+    assert dl_proxied.download_to_file("https://start.invalid/go", out_proxied) is True
+    assert out_proxied.read_bytes() == b"PROXIED!!"
+    assert observed_hops == [
+        ("https://start.invalid/go", "127.0.0.1:8888"),
+        ("https://cdn.invalid/final.tar.gz", "127.0.0.1:8888"),
+    ]
+
+    # 7b. HTTPS -> HTTP downgrade rejected even when proxied
+    observed_hops.clear()
+    downgrade_routes = {
+        "https://start.invalid/go": (302, {"Location": "http://downgraded.invalid/final.tar.gz"}, b""),
+    }
+    dl_down = ThemeDownloader(opener=_build_proxy_redirect_opener(downgrade_routes))
+    out_down = tmp_path / "proxied_downgrade.archive"
+    with pytest.raises(ThemeSecurityViolationError):
+        dl_down.download_to_file("https://start.invalid/go", out_down)
+    assert not out_down.exists()
+    assert observed_hops == [("https://start.invalid/go", "127.0.0.1:8888")]
+
+
+def test_c3b_p2_reject_url_userinfo_in_downloads_redirects_and_store_client(tmp_path: Path) -> None:
+    """P2 / R-2: Reject URLs containing embedded userinfo ('@' in netloc) in validate_https_url(),
+    every _StrictHTTPSRedirectHandler hop, and all three KdeStoreClient URL categories
+    (download, preview, detail)."""
+    import email.message
+    import io
+    import urllib.request
+    import urllib.response
+    from unittest.mock import MagicMock
+
+    from plasmaforge.core.store_client import KdeStoreClient, _is_valid_https_url
+    from plasmaforge.core.theme_installer import (
+        ThemeDownloader,
+        ThemeInstaller,
+        ThemeSecurityViolationError,
+        _RejectUnsupportedSchemeHandler,
+        _StrictHTTPSRedirectHandler,
+        validate_https_url,
+    )
+
+    userinfo_urls = [
+        "https://user:pass@example.com/theme.tar.gz",
+        "https://user@example.com/theme.tar.gz",
+        "https://store.kde.org@evil.example/theme.tar.gz",
+        "https://@example.com/theme.tar.gz",
+    ]
+
+    spy_opener = MagicMock()
+    dl = ThemeDownloader(opener=spy_opener)
+    uncreated_dir = tmp_path / "userinfo_must_not_exist"
+    installer = ThemeInstaller(user_install_dir=tmp_path / "userinfo_inst", downloader=dl, safe_mode=False)
+
+    for bad_url in userinfo_urls:
+        with pytest.raises(ThemeSecurityViolationError):
+            validate_https_url(bad_url)
+        assert _is_valid_https_url(bad_url) is False
+        with pytest.raises(ThemeSecurityViolationError):
+            dl.download_to_file(bad_url, uncreated_dir / "pkg.tar.gz")
+        ok, msg, meta = installer.download_and_install(bad_url)
+        assert ok is False and meta is None, msg
+    assert spy_opener.open.call_count == 0
+    assert not uncreated_dir.exists()
+
+    # Redirects to userinfo URLs (including scheme-relative //user:pass@...) rejected on every hop
+    for code in (301, 302, 303, 307, 308):
+        for bad_loc in (
+            "https://user:pass@example.com/theme.tar.gz",
+            "https://store.kde.org@evil.example/theme.tar.gz",
+            "//user:pass@evil.example/theme.tar.gz",
+        ):
+            class _FakeHTTPS(urllib.request.BaseHandler):
+                def https_open(self, req):
+                    msg = email.message.Message()
+                    msg["Location"] = bad_loc
+                    resp = urllib.response.addinfourl(io.BytesIO(b""), msg, req.full_url, code=code)
+                    resp.msg = "Redirect"
+                    return resp
+
+            op = urllib.request.OpenerDirector()
+            op.add_handler(_FakeHTTPS())
+            op.add_handler(_StrictHTTPSRedirectHandler(max_redirects=5))
+            op.add_handler(urllib.request.HTTPDefaultErrorHandler())
+            op.add_handler(urllib.request.HTTPErrorProcessor())
+            op.add_handler(_RejectUnsupportedSchemeHandler())
+            dl_redir = ThemeDownloader(opener=op)
+            out_file = tmp_path / f"redir_userinfo_{code}.archive"
+            with pytest.raises(ThemeSecurityViolationError):
+                dl_redir.download_to_file("https://start.example.invalid/pkg", out_file)
+            assert not out_file.exists()
+
+    # Store client rejects userinfo in download, preview (full + thumbnail), and detail URLs
+    client = KdeStoreClient()
+    entry = client._parse_theme_dict(
+        {
+            "id": "999",
+            "name": "Userinfo Store Test",
+            "detailpage": "https://user:pass@store.kde.org/p/999",
+            "previewpic1": "https://user@images.pling.com/p1.png",
+            "previewpic2": "https://images.pling.com/safe.png",
+            "smallpreviewpic1": "https://store.kde.org@evil.example/t1.png",
+            "smallpreviewpic2": "https://images.pling.com/safe_thumb.png",
+            "downloadlink1": "https://user:pass@files.pling.com/bad1.tar.gz",
+            "downloadname1": "bad1.tar.gz",
+            "downloadlink2": "https://store.kde.org@evil.example/bad2.tar.gz",
+            "downloadname2": "bad2.tar.gz",
+            "downloadlink3": "https://files.pling.com/good.tar.gz",
+            "downloadname3": "good.tar.gz",
+        }
+    )
+    assert entry is not None
+    assert entry.detail_url == "https://store.kde.org/p/999"
+    assert entry.preview_images == ["https://images.pling.com/safe.png"]
+    assert entry.preview_thumbnails == ["https://images.pling.com/safe_thumb.png"]
+    assert entry.preview_url == "https://images.pling.com/safe.png"
+    assert [d.url for d in entry.download_items] == ["https://files.pling.com/good.tar.gz"]
+    assert entry.primary_download_url == "https://files.pling.com/good.tar.gz"
+
+
+def test_c3b_p3_shared_fd_validator_parity_between_pre_and_post_promotion(tmp_path: Path) -> None:
+    """P3.1 / R-3: Pre-promotion (_validate_package_metadata_fd) and post-promotion
+    (_verify_installed_package_fd) reject the exact same invalid package cases, including
+    incompatible KPackageStructure, empty dirs, corrupt JSON/desktop, symlinked metadata,
+    oversized metadata, invalid/traversal IDs, and expected_id mismatches."""
+    from plasmaforge.core.theme_installer import (
+        MAX_METADATA_FILE_BYTES,
+        ThemeInstallationError,
+        ThemeInstaller,
+    )
+
+    installer = ThemeInstaller(user_install_dir=tmp_path / "inst", safe_mode=False)
+    external_meta = tmp_path / "outside_meta.json"
+    external_meta.write_text(
+        json.dumps({"KPackageStructure": "Plasma/LookAndFeel", "KPlugin": {"Id": "org.test.symlink"}}),
+        encoding="utf-8",
+    )
+
+    cases = [
+        ("empty_dir", "org.test.empty", lambda d: None),
+        ("corrupt_json", "org.test.corrupt", lambda d: (d / "metadata.json").write_text("{bad json", encoding="utf-8")),
+        ("empty_desktop", "org.test.emptydesk", lambda d: (d / "metadata.desktop").write_text("", encoding="utf-8")),
+        (
+            "id_mismatch",
+            "org.test.expected",
+            lambda d: (d / "metadata.json").write_text(
+                json.dumps({"KPackageStructure": "Plasma/LookAndFeel", "KPlugin": {"Id": "org.test.other"}}),
+                encoding="utf-8",
+            ),
+        ),
+        (
+            "traversal_id",
+            "org.test.trav",
+            lambda d: (d / "metadata.json").write_text(
+                json.dumps({"KPackageStructure": "Plasma/LookAndFeel", "KPlugin": {"Id": "../escape"}}),
+                encoding="utf-8",
+            ),
+        ),
+        (
+            "bad_kpackage_structure",
+            "org.test.applet",
+            lambda d: (d / "metadata.json").write_text(
+                json.dumps({"KPackageStructure": "Plasma/Applet", "KPlugin": {"Id": "org.test.applet"}}),
+                encoding="utf-8",
+            ),
+        ),
+        (
+            "symlink_metadata_json",
+            "org.test.symlink",
+            lambda d: (d / "metadata.json").symlink_to(external_meta),
+        ),
+        (
+            "oversized_metadata_json",
+            "org.test.oversize",
+            lambda d: (d / "metadata.json").write_bytes(b"{" + b" " * (MAX_METADATA_FILE_BYTES + 16) + b"}"),
+        ),
+    ]
+
+    for label, expected_id, builder in cases:
+        pkg_dir = tmp_path / f"case_{label}" / expected_id
+        pkg_dir.mkdir(parents=True)
+        builder(pkg_dir)
+
+        fd = os.open(os.fspath(pkg_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with pytest.raises(ThemeInstallationError):
+                installer._validate_package_metadata_fd(
+                    fd, pkg_rel_parts=(expected_id,), expected_id=expected_id
+                )
+            verified = installer._verify_installed_package_fd(fd, expected_id, pkg_dir, is_user=True)
+            assert verified is None, f"Post-promotion validator accepted invalid case '{label}'"
+        finally:
+            os.close(fd)
+
+    # Valid package succeeds in both and yields consistent InstalledThemeInfo
+    valid_dir = tmp_path / "case_valid" / "org.test.valid"
+    (valid_dir / "contents").mkdir(parents=True)
+    (valid_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "KPackageStructure": "Plasma/LookAndFeel",
+                "KPlugin": {
+                    "Id": "org.test.valid",
+                    "Name": "Valid Theme",
+                    "Version": "3.1",
+                    "Description": "Verified",
+                    "Authors": [{"Name": "AuthorX"}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (valid_dir / "contents" / "defaults").write_text(
+        "[kdeglobals][General]\nColorScheme=ValidDark\n", encoding="utf-8"
+    )
+    fd = os.open(os.fspath(valid_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        validated = installer._validate_package_metadata_fd(
+            fd, pkg_rel_parts=("org.test.valid",), expected_id="org.test.valid"
+        )
+        info = installer._verify_installed_package_fd(fd, "org.test.valid", valid_dir, is_user=True)
+        assert info is not None
+        assert info.id == validated.package_id == "org.test.valid"
+        assert info.name == validated.name == "Valid Theme"
+        assert info.version == validated.version == "3.1"
+        assert info.author == validated.author == "AuthorX"
+        assert info.has_defaults is True
+        assert info.components.get("Color Scheme") == "ValidDark"
+    finally:
+        os.close(fd)
+
+
+def test_c3b_p3_legacy_inspector_blocks_symlinked_defaults_and_contents(tmp_path: Path) -> None:
+    """P3.2 / R-3: Legacy ThemePackageInspector.inspect_package_directory() must not follow
+    symlinked contents/defaults or symlinked contents directories, must enforce size limits,
+    and must never leak external file contents."""
+    from plasmaforge.core.theme_installer import MAX_METADATA_FILE_BYTES, ThemePackageInspector
+
+    outside_dir = tmp_path / "outside_secrets"
+    outside_dir.mkdir()
+    secret_file = outside_dir / "defaults"
+    secret_file.write_text("[kdeglobals][General]\nColorScheme=LeakedSecretScheme\n", encoding="utf-8")
+
+    inspector = ThemePackageInspector(user_dir=tmp_path / "user_laf", system_dirs=[])
+
+    # Case 1: contents/defaults is a symlink to an external file
+    pkg_sym_def = tmp_path / "user_laf" / "org.test.symdef"
+    (pkg_sym_def / "contents").mkdir(parents=True)
+    (pkg_sym_def / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.test.symdef", "Name": "SymDef"}}), encoding="utf-8"
+    )
+    (pkg_sym_def / "contents" / "defaults").symlink_to(secret_file)
+    info1 = inspector.inspect_package_directory(pkg_sym_def, is_user=True)
+    assert info1 is not None
+    assert info1.has_defaults is False
+    assert info1.components == {}
+    assert "LeakedSecretScheme" not in str(info1.to_dict())
+
+    # Case 2: contents itself is a symlink to an external directory containing defaults
+    pkg_sym_contents = tmp_path / "user_laf" / "org.test.symcontents"
+    pkg_sym_contents.mkdir(parents=True)
+    (pkg_sym_contents / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.test.symcontents", "Name": "SymContents"}}), encoding="utf-8"
+    )
+    (pkg_sym_contents / "contents").symlink_to(outside_dir, target_is_directory=True)
+    info2 = inspector.inspect_package_directory(pkg_sym_contents, is_user=True)
+    assert info2 is not None
+    assert info2.has_defaults is False
+    assert info2.components == {}
+    assert "LeakedSecretScheme" not in str(info2.to_dict())
+
+    # Case 3: oversized contents/defaults (> MAX_METADATA_FILE_BYTES) is skipped safely
+    pkg_big_def = tmp_path / "user_laf" / "org.test.bigdef"
+    (pkg_big_def / "contents").mkdir(parents=True)
+    (pkg_big_def / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.test.bigdef", "Name": "BigDef"}}), encoding="utf-8"
+    )
+    (pkg_big_def / "contents" / "defaults").write_bytes(
+        b"[kdeglobals][General]\nColorScheme=TooBig\n" + b"#" * (MAX_METADATA_FILE_BYTES + 32)
+    )
+    info3 = inspector.inspect_package_directory(pkg_big_def, is_user=True)
+    assert info3 is not None
+    assert info3.has_defaults is False
+    assert info3.components == {}
+
+    # Case 4: legitimate regular contents/defaults still works
+    pkg_legit = tmp_path / "user_laf" / "org.test.legit"
+    (pkg_legit / "contents").mkdir(parents=True)
+    (pkg_legit / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.test.legit", "Name": "Legit"}}), encoding="utf-8"
+    )
+    (pkg_legit / "contents" / "defaults").write_text(
+        "[kdeglobals][General]\nColorScheme=LegitScheme\n", encoding="utf-8"
+    )
+    info4 = inspector.inspect_package_directory(pkg_legit, is_user=True)
+    assert info4 is not None
+    assert info4.has_defaults is True
+    assert info4.components.get("Color Scheme") == "LegitScheme"
+
+
+def test_c3b_p3_deletion_identity_prevents_metadata_id_mismatch_cross_delete(
+    tmp_path: Path, qapp
+) -> None:
+    """P3.3: A package whose metadata Id claims another installed package's ID must NEVER
+    trigger deletion of the other package's directory via StoreController."""
+    from plasmaforge.controllers.store_controller import StoreController
+    from plasmaforge.core.global_theme_applier import GlobalThemeApplier
+    from plasmaforge.core.store_client import CatalogQueryResult, StoreThemeEntry
+    from plasmaforge.core.theme_installer import ThemeInstaller
+
+    user_laf = tmp_path / "user_laf"
+    victim_dir = user_laf / "org.victim.theme"
+    decoy_dir = user_laf / "org.zzz.decoy"
+    victim_dir.mkdir(parents=True)
+    decoy_dir.mkdir(parents=True)
+
+    (victim_dir / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.victim.theme", "Name": "Victim Theme", "Version": "1.0"}}),
+        encoding="utf-8",
+    )
+    (victim_dir / "precious.txt").write_text("KEEP ME", encoding="utf-8")
+
+    # Crafted decoy directory claiming victim's metadata Id
+    (decoy_dir / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.victim.theme", "Name": "Decoy Theme", "Version": "1.0"}}),
+        encoding="utf-8",
+    )
+
+    installer = ThemeInstaller(user_install_dir=user_laf, safe_mode=False)
+    applier = GlobalThemeApplier(safe_mode=True)
+    ctrl = StoreController(installer=installer, applier=applier)
+    ctrl.refreshInstalledThemes()
+
+    decoy_entry = StoreThemeEntry(
+        id="decoy-store-id",
+        name="Decoy Theme",
+        version="1.0",
+        author="Attacker",
+        summary="Decoy",
+        description="Decoy",
+        detail_url="https://store.kde.org/p/decoy",
+        preview_url="",
+    )
+    ctrl._on_catalog_loaded(CatalogQueryResult(items=[decoy_entry], total_items=1, page=1, page_size=16, has_more=False))
+
+    # Selected theme's installed_id MUST be the validated directory identity ('org.zzz.decoy'), NOT 'org.victim.theme'
+    assert ctrl.selectedTheme["is_installed"] is True
+    assert ctrl.selectedTheme["installed_id"] == "org.zzz.decoy"
+
+    # Clicking Uninstall removes ONLY org.zzz.decoy and leaves org.victim.theme intact
+    ctrl.uninstallTheme(ctrl.selectedTheme["installed_id"])
+    assert not decoy_dir.exists()
+    assert victim_dir.is_dir()
+    assert (victim_dir / "precious.txt").read_text(encoding="utf-8") == "KEEP ME"
+
+    # Direct uninstallTheme call using a metadata-only spoofed ID when no matching user directory exists is refused
+    spoof_only_dir = user_laf / "org.spoof.only"
+    spoof_only_dir.mkdir(parents=True)
+    (spoof_only_dir / "metadata.json").write_text(
+        json.dumps({"KPlugin": {"Id": "org.nonexistent.victim", "Name": "Spoof Only"}}),
+        encoding="utf-8",
+    )
+    ctrl.refreshInstalledThemes()
+    ops: list[tuple[str, bool]] = []
+    ctrl.operationCompleted.connect(lambda msg, ok: ops.append((msg, ok)))
+    ctrl.uninstallTheme("org.nonexistent.victim")
+    assert ops and ops[-1][1] is False
+    assert "directory identity" in ops[-1][0].lower()
+    assert spoof_only_dir.is_dir()
+
+
+def test_c3b_p4_per_test_isolation_and_desktop_controller_di(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp
+) -> None:
+    """P4: Verify per-test HOME/XDG isolation lives under tmp_path without touching real user
+    directories, and DesktopController supports injected and default BackupManager safely."""
+    import tempfile
+
+    from plasmaforge.controllers.desktop_controller import DesktopController
+    from plasmaforge.core.backup_manager import BackupManager
+
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    expected_home = (tmp_path / "pf_home").resolve()
+    assert Path(os.environ["HOME"]).resolve() == expected_home
+    assert Path(os.environ["XDG_CONFIG_HOME"]).resolve() == expected_home / ".config"
+    assert Path(os.environ["XDG_DATA_HOME"]).resolve() == expected_home / ".local" / "share"
+    assert Path(os.environ["XDG_CACHE_HOME"]).resolve() == expected_home / ".cache"
+    assert os.environ.get("PLASMAFORGE_LIVE_KDE_TESTS") != "1"
+
+    # 1. Explicit BackupManager DI
+    injected_root = tmp_path / "injected_backups"
+    injected_bm = BackupManager(backup_root=injected_root)
+    ctrl_injected = DesktopController(backup_manager=injected_bm)
+    assert ctrl_injected._backup_manager is injected_bm
+    assert ctrl_injected._applier.backup_manager is injected_bm
+    assert injected_root.is_dir()
+
+    # 2. Default BackupManager writes ONLY under per-test isolated XDG_DATA_HOME (never real user home)
+    ctrl_default = DesktopController()
+    default_root = ctrl_default._backup_manager.backup_root.resolve()
+    assert default_root.is_relative_to(expected_home)
+    assert default_root.is_relative_to(temp_root)
+
+    # 3. Test-local monkeypatch override of HOME/XDG_DATA_HOME remains supported
+    override_data = tmp_path / "custom_xdg_data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(override_data))
+    ctrl_override = DesktopController()
+    assert ctrl_override._backup_manager.backup_root.resolve().is_relative_to(override_data.resolve())
+
+
+def test_c3b_p6_zip_pass2_exact_length_verification_and_cleanup(tmp_path: Path) -> None:
+    """P6: ZIP Pass 2 verifies written == info.file_size after streaming each file, raises
+    ThemeInstallationError on mismatch, and cleans up extraction/staging contents."""
+    import zipfile
+
+    from plasmaforge.core.theme_installer import ThemeInstallationError, ThemeInstaller
+
+    zip_path = tmp_path / "exact_len.zip"
+    payload = b"A" * 512
+    meta = json.dumps({"KPackageStructure": "Plasma/LookAndFeel", "KPlugin": {"Id": "org.test.ziplen"}})
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("org.test.ziplen/metadata.json", meta)
+        zf.writestr("org.test.ziplen/payload.bin", payload)
+
+    installer = ThemeInstaller(user_install_dir=tmp_path / "inst", safe_mode=False)
+    extract_root = tmp_path / "extract_mismatch"
+
+    # Simulate an inconsistent/truncated stream returning fewer bytes than info.file_size
+    real_extract_file = installer._extract_regular_file_safe_fd
+
+    def _truncated_extract(*args, **kwargs):
+        written = real_extract_file(*args, **kwargs)
+        if kwargs.get("member_name") == "org.test.ziplen/payload.bin":
+            return written - 10
+        return written
+
+    with patch.object(installer, "_extract_regular_file_safe_fd", side_effect=_truncated_extract):
+        with pytest.raises(ThemeInstallationError) as exc:
+            installer.safe_extract_archive(zip_path, extract_root)
+    assert "expected" in str(exc.value).lower() and "got" in str(exc.value).lower()
+    assert list(extract_root.iterdir()) == []
+
+    # Also verify full install_from_archive fails cleanly and leaves zero staging/target artifacts
+    with patch.object(installer, "_extract_regular_file_safe_fd", side_effect=_truncated_extract):
+        ok, msg, info = installer.install_from_archive(zip_path)
+    assert ok is False and info is None
+    assert "expected" in msg.lower()
+    if (tmp_path / "inst").exists():
+        assert list((tmp_path / "inst").iterdir()) == []
+
+
+
 
 
 

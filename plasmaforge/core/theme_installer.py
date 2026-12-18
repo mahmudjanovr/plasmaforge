@@ -153,6 +153,17 @@ class ThemeSecurityViolationError(ThemeInstallationError):
     """Raised when an archive contains path traversal or invalid targets."""
 
 
+@dataclass(frozen=True)
+class _ValidatedPackageMetadata:
+    """Validated metadata returned by the single-source-of-truth FD package validator."""
+
+    package_id: str
+    name: str
+    version: str
+    author: str
+    description: str
+
+
 @dataclass
 class InstalledThemeInfo:
     """Metadata for an installed KDE Look and Feel (Global Theme) package."""
@@ -248,7 +259,12 @@ class ThemePackageInspector:
         # Check metadata.json first (modern Plasma 6 standard)
         meta_json = pkg_dir / "metadata.json"
         meta_json_st = _lstat_if_exists(meta_json)
-        if meta_json_st is not None and not stat.S_ISLNK(meta_json_st.st_mode) and stat.S_ISREG(meta_json_st.st_mode):
+        if (
+            meta_json_st is not None
+            and not stat.S_ISLNK(meta_json_st.st_mode)
+            and stat.S_ISREG(meta_json_st.st_mode)
+            and meta_json_st.st_size <= MAX_METADATA_FILE_BYTES
+        ):
             try:
                 with open(meta_json, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -273,7 +289,12 @@ class ThemePackageInspector:
             # Check metadata.desktop fallback (Plasma 5 legacy packages)
             meta_desk = pkg_dir / "metadata.desktop"
             meta_desk_st = _lstat_if_exists(meta_desk)
-            if meta_desk_st is not None and not stat.S_ISLNK(meta_desk_st.st_mode) and stat.S_ISREG(meta_desk_st.st_mode):
+            if (
+                meta_desk_st is not None
+                and not stat.S_ISLNK(meta_desk_st.st_mode)
+                and stat.S_ISREG(meta_desk_st.st_mode)
+                and meta_desk_st.st_size <= MAX_METADATA_FILE_BYTES
+            ):
                 try:
                     cfg = configparser.ConfigParser(interpolation=None)
                     cfg.optionxform = str
@@ -289,40 +310,76 @@ class ThemePackageInspector:
                 except Exception:
                     pass
 
-        # Parse contents/defaults to discover affected components
+        # Parse contents/defaults without following symlinks and enforcing MAX_METADATA_FILE_BYTES
         components: Dict[str, str] = {}
-        defaults_file = pkg_dir / "contents" / "defaults"
-        has_defaults = defaults_file.is_file()
-        if has_defaults:
-            try:
-                cfg = configparser.ConfigParser(interpolation=None)
-                cfg.optionxform = str
-                cfg.read(defaults_file, encoding="utf-8")
+        has_defaults = False
+        contents_dir = pkg_dir / "contents"
+        contents_st = _lstat_if_exists(contents_dir)
+        if contents_st is not None and not stat.S_ISLNK(contents_st.st_mode) and stat.S_ISDIR(contents_st.st_mode):
+            defaults_file = contents_dir / "defaults"
+            defaults_st = _lstat_if_exists(defaults_file)
+            if (
+                defaults_st is not None
+                and not stat.S_ISLNK(defaults_st.st_mode)
+                and stat.S_ISREG(defaults_st.st_mode)
+                and defaults_st.st_size <= MAX_METADATA_FILE_BYTES
+            ):
+                pkg_fd = -1
+                contents_fd = -1
+                try:
+                    dir_flags = (
+                        os.O_RDONLY
+                        | getattr(os, "O_DIRECTORY", 0)
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                    )
+                    pkg_fd = os.open(os.fspath(pkg_dir), dir_flags)
+                    contents_fd = open_child_dir_fd(
+                        pkg_fd, "contents", create=False, label="package contents directory"
+                    )
+                    def_fd_st = os.stat("defaults", dir_fd=contents_fd, follow_symlinks=False)
+                    if (
+                        not stat.S_ISLNK(def_fd_st.st_mode)
+                        and stat.S_ISREG(def_fd_st.st_mode)
+                        and def_fd_st.st_size <= MAX_METADATA_FILE_BYTES
+                    ):
+                        def_bytes = read_regular_file_dir_fd(
+                            contents_fd, "defaults", max_bytes=MAX_METADATA_FILE_BYTES
+                        )
+                        has_defaults = True
+                        cfg = configparser.ConfigParser(interpolation=None)
+                        cfg.optionxform = str
+                        cfg.read_string(def_bytes.decode("utf-8"))
 
-                for sec in cfg.sections():
-                    for k, v in cfg.items(sec):
-                        key_desc = f"[{sec}] {k}"
-                        components[key_desc] = v
+                        for sec in cfg.sections():
+                            for k, v in cfg.items(sec):
+                                key_desc = f"[{sec}] {k}"
+                                components[key_desc] = v
 
-                        # Map to friendly component names
-                        if "kdeglobals" in sec and k == "ColorScheme":
-                            components["Color Scheme"] = v
-                        elif "kdeglobals" in sec and k == "widgetStyle":
-                            components["Widget Style"] = v
-                        elif "kdeglobals" in sec and k == "Theme" and "Icons" in sec:
-                            components["Icon Theme"] = v
-                        elif "plasmarc" in sec and k == "name" and "Theme" in sec:
-                            components["Plasma Desktop Theme"] = v
-                        elif "kcminputrc" in sec and k == "cursorTheme":
-                            components["Cursor Theme"] = v
-                        elif "Wallpaper" in sec and k == "Image":
-                            components["Wallpaper"] = v
-                        elif "kwinrc" in sec and "kdecoration2" in sec and k == "theme":
-                            components["Window Decoration"] = v
-                        elif "kwinrc" in sec and "WindowSwitcher" in sec:
-                            components["Window Switcher"] = v
-            except Exception:
-                pass
+                                # Map to friendly component names
+                                if "kdeglobals" in sec and k == "ColorScheme":
+                                    components["Color Scheme"] = v
+                                elif "kdeglobals" in sec and k == "widgetStyle":
+                                    components["Widget Style"] = v
+                                elif "kdeglobals" in sec and k == "Theme" and "Icons" in sec:
+                                    components["Icon Theme"] = v
+                                elif "plasmarc" in sec and k == "name" and "Theme" in sec:
+                                    components["Plasma Desktop Theme"] = v
+                                elif "kcminputrc" in sec and k == "cursorTheme":
+                                    components["Cursor Theme"] = v
+                                elif "Wallpaper" in sec and k == "Image":
+                                    components["Wallpaper"] = v
+                                elif "kwinrc" in sec and "kdecoration2" in sec and k == "theme":
+                                    components["Window Decoration"] = v
+                                elif "kwinrc" in sec and "WindowSwitcher" in sec:
+                                    components["Window Switcher"] = v
+                except Exception:
+                    pass
+                finally:
+                    if contents_fd >= 0:
+                        os.close(contents_fd)
+                    if pkg_fd >= 0:
+                        os.close(pkg_fd)
 
         return InstalledThemeInfo(
             id=theme_id,
@@ -403,6 +460,10 @@ def validate_https_url(url: str) -> str:
         )
     if not parsed.netloc:
         raise ThemeSecurityViolationError("Invalid download URL: missing network host.")
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
+        raise ThemeSecurityViolationError(
+            "Invalid download URL: embedded userinfo credentials are not allowed."
+        )
     try:
         port = parsed.port
     except ValueError as exc:
@@ -534,9 +595,69 @@ class _RejectUnsupportedSchemeHandler(urllib.request.BaseHandler):
         )
 
 
+class _HTTPSOnlyProxyHandler(urllib.request.ProxyHandler):
+    """Narrow ProxyHandler resolving only the 'https' proxy without binding http_open/ftp_open.
+
+    Because ThemeDownloader reuses a single OpenerDirector across downloads, environment
+    proxy settings (https_proxy / HTTPS_PROXY / no_proxy / NO_PROXY) are queried on each
+    HTTPS request unless an explicit proxies mapping is supplied at construction time.
+
+    Python standard-library limitation:
+        urllib.request.HTTPSHandler / http.client.HTTPSConnection.set_tunnel() always
+        opens a plaintext TCP connection to the proxy endpoint and issues an HTTP CONNECT
+        request before establishing end-to-end TLS with the origin server. Even when
+        https_proxy is configured with an ``https://`` proxy URL, Python's stdlib urllib
+        does NOT negotiate TLS-to-proxy tunneling (HTTPS-in-HTTPS).
+    """
+
+    def __init__(self, proxies: Optional[Dict[str, str]] = None) -> None:
+        # Pass an empty dict to ProxyHandler.__init__ so http_open/ftp_open/etc. are NEVER bound.
+        super().__init__(proxies={})
+        self._explicit_https_proxy: Optional[str] = None
+        self._use_explicit = proxies is not None
+        if proxies is not None:
+            raw = proxies.get("https") or proxies.get("HTTPS")
+            if isinstance(raw, str) and raw.strip():
+                self._explicit_https_proxy = raw.strip()
+
+    def _get_https_proxy(self) -> Optional[str]:
+        if self._use_explicit:
+            return self._explicit_https_proxy
+        env_proxies = urllib.request.getproxies()
+        proxy_url = env_proxies.get("https")
+        if isinstance(proxy_url, str) and proxy_url.strip():
+            return proxy_url.strip()
+        return None
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        if req.type.lower() != "https":
+            raise ThemeSecurityViolationError(
+                f"Unsupported download URL scheme '{req.type}': only HTTPS URLs are allowed."
+            )
+        https_proxy = self._get_https_proxy()
+        if not https_proxy:
+            return None
+        proxy_type, _user, _password, hostport = urllib.request._parse_proxy(https_proxy)
+        if proxy_type is not None and proxy_type.lower() not in ("http", "https"):
+            raise ThemeSecurityViolationError(
+                f"Unsupported HTTPS proxy scheme '{proxy_type}': only HTTP/HTTPS CONNECT proxies are supported."
+            )
+        if not hostport:
+            raise ThemeSecurityViolationError("Invalid HTTPS proxy configuration: missing proxy host.")
+        return self.proxy_open(req, https_proxy, "https")
+
+
 def build_strict_https_opener(max_redirects: int = MAX_DOWNLOAD_REDIRECTS) -> urllib.request.OpenerDirector:
-    """Build a restrictive urllib OpenerDirector permitting HTTPS only (no HTTP/FTP/File/Data handlers)."""
+    """Build a restrictive urllib OpenerDirector permitting HTTPS only (no HTTP/FTP/File/Data handlers).
+
+    Installs _HTTPSOnlyProxyHandler to honor https_proxy / HTTPS_PROXY / no_proxy / NO_PROXY
+    for HTTPS requests while never binding http_open or ftp_open. Note that Python's stdlib
+    urllib uses plaintext HTTP CONNECT to the proxy endpoint (TLS-to-proxy / HTTPS-in-HTTPS
+    tunneling is not supported by stdlib urllib) and verifies origin TLS via
+    ssl.create_default_context() inside the tunnel.
+    """
     opener = urllib.request.OpenerDirector()
+    opener.add_handler(_HTTPSOnlyProxyHandler())
     opener.add_handler(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     opener.add_handler(_StrictHTTPSRedirectHandler(max_redirects=max_redirects))
     opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
@@ -1435,6 +1556,11 @@ class ThemeInstaller:
                                 member_compressed_size=info.compress_size,
                                 member_name=info.filename,
                             )
+                            if written != info.file_size:
+                                raise ThemeInstallationError(
+                                    f"Truncated or inconsistent zip archive entry '{info.filename}': "
+                                    f"expected {info.file_size} bytes, got {written}."
+                                )
                             actual_total += written
         except ThemeInstallationError:
             raise
@@ -1609,13 +1735,25 @@ class ThemeInstaller:
     def _validate_package_metadata_fd(
         self,
         pkg_dir_fd: int,
-        pkg_rel_parts: Tuple[str, ...],
+        pkg_rel_parts: Tuple[str, ...] = (),
         allow_dirname_fallback: bool = True,
-    ) -> Tuple[str, str]:
-        """Validate package metadata using a pinned package directory descriptor."""
+        expected_id: str = "",
+    ) -> _ValidatedPackageMetadata:
+        """Single source of truth for FD-pinned Look and Feel package metadata validation.
+
+        Validates metadata file presence/type (rejecting symlinks and non-regular files),
+        enforces MAX_METADATA_FILE_BYTES, validates JSON/desktop syntax, KPackageStructure,
+        package ID allowlist, and optional expected_id consistency.
+        """
+        if expected_id and not is_valid_package_id(expected_id):
+            raise ThemeSecurityViolationError(f"Unacceptable theme package ID: '{expected_id}'")
+
         id_field_present = False
         raw_meta_id: Optional[str] = None
         theme_name = ""
+        version = "1.0"
+        author = "KDE Community"
+        description = "Global Theme package"
 
         def _stat_child(name: str) -> Optional[os.stat_result]:
             try:
@@ -1626,7 +1764,11 @@ class ThemeInstaller:
         meta_json_st = _stat_child("metadata.json")
         meta_desk_st = _stat_child("metadata.desktop")
 
-        if meta_json_st is not None and not stat.S_ISLNK(meta_json_st.st_mode) and stat.S_ISREG(meta_json_st.st_mode):
+        if meta_json_st is not None:
+            if stat.S_ISLNK(meta_json_st.st_mode) or not stat.S_ISREG(meta_json_st.st_mode):
+                raise ThemeSecurityViolationError(
+                    "Package metadata.json is a symbolic link or not a regular file."
+                )
             try:
                 raw_bytes = read_regular_file_dir_fd(
                     pkg_dir_fd, "metadata.json", max_bytes=MAX_METADATA_FILE_BYTES
@@ -1643,7 +1785,21 @@ class ThemeInstaller:
                     if not isinstance(kplugin["Id"], str):
                         raise ThemeSecurityViolationError("Invalid package identifier type in metadata.json.")
                     raw_meta_id = kplugin["Id"]
-                theme_name = kplugin.get("Name", "") if isinstance(kplugin.get("Name", ""), str) else ""
+                raw_name = kplugin.get("Name", "")
+                if isinstance(raw_name, str) and raw_name.strip():
+                    theme_name = raw_name.strip()
+                if "Version" in kplugin and kplugin["Version"] is not None:
+                    version = str(kplugin["Version"])
+                raw_desc = kplugin.get("Description", "")
+                if isinstance(raw_desc, str) and raw_desc:
+                    description = raw_desc
+                authors = kplugin.get("Authors", [])
+                if authors and isinstance(authors, list):
+                    first = authors[0]
+                    if isinstance(first, dict) and isinstance(first.get("Name"), str) and first.get("Name"):
+                        author = first["Name"]
+                    elif isinstance(first, str) and first:
+                        author = first
 
                 if structure and structure != "Plasma/LookAndFeel":
                     contents_st = _stat_child("contents")
@@ -1657,7 +1813,11 @@ class ThemeInstaller:
                 raise ThemeSecurityViolationError(str(e)) from e
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 raise ThemeInstallationError(f"Malformed metadata.json in package: {e}") from e
-        elif meta_desk_st is not None and not stat.S_ISLNK(meta_desk_st.st_mode) and stat.S_ISREG(meta_desk_st.st_mode):
+        elif meta_desk_st is not None:
+            if stat.S_ISLNK(meta_desk_st.st_mode) or not stat.S_ISREG(meta_desk_st.st_mode):
+                raise ThemeSecurityViolationError(
+                    "Package metadata.desktop is a symbolic link or not a regular file."
+                )
             try:
                 raw_bytes = read_regular_file_dir_fd(
                     pkg_dir_fd, "metadata.desktop", max_bytes=MAX_METADATA_FILE_BYTES
@@ -1665,11 +1825,18 @@ class ThemeInstaller:
                 cfg = configparser.ConfigParser(interpolation=None)
                 cfg.optionxform = str
                 cfg.read_string(raw_bytes.decode("utf-8"))
+                if not cfg.sections():
+                    raise ThemeInstallationError("Malformed metadata.desktop in package: no sections found.")
                 sec = "Desktop Entry" if cfg.has_section("Desktop Entry") else cfg.sections()[0]
                 if cfg.has_option(sec, "X-KDE-PluginInfo-Name"):
                     id_field_present = True
                     raw_meta_id = cfg.get(sec, "X-KDE-PluginInfo-Name", fallback="")
-                theme_name = cfg.get(sec, "Name", fallback="")
+                raw_name = cfg.get(sec, "Name", fallback="").strip()
+                if raw_name:
+                    theme_name = raw_name
+                description = cfg.get(sec, "Comment", fallback=description)
+                author = cfg.get(sec, "X-KDE-PluginInfo-Author", fallback=author)
+                version = cfg.get(sec, "X-KDE-PluginInfo-Version", fallback=version)
             except ThemeInstallationError:
                 raise
             except SafeFilesystemError as e:
@@ -1699,7 +1866,18 @@ class ThemeInstaller:
                 )
             package_id = fallback_name
 
-        return package_id, (theme_name.strip() if theme_name else "") or package_id
+        if expected_id and package_id != expected_id:
+            raise ThemeSecurityViolationError(
+                f"archive package ID '{package_id}' does not match expected ID '{expected_id}'."
+            )
+
+        return _ValidatedPackageMetadata(
+            package_id=package_id,
+            name=theme_name or package_id,
+            version=version,
+            author=author,
+            description=description,
+        )
 
     def locate_package_root(self, extraction_root: Path) -> Path:
         """Find the root directory of the Look and Feel package within extracted files."""
@@ -1825,10 +2003,21 @@ class ThemeInstaller:
     ) -> Optional[InstalledThemeInfo]:
         """Build and verify InstalledThemeInfo exclusively from a pinned package directory descriptor.
 
-        Reads metadata.json / metadata.desktop and optional contents/defaults via dir_fd without
-        re-resolving filesystem paths or using /proc/self/fd.
+        Delegates all metadata validity checks to the shared _validate_package_metadata_fd()
+        validator and reads optional contents/defaults strictly via dir_fd without re-resolving
+        filesystem paths or using /proc/self/fd.
         """
-        if not is_valid_package_id(expected_id):
+        if not expected_id or not is_valid_package_id(expected_id):
+            return None
+
+        try:
+            validated = self._validate_package_metadata_fd(
+                pkg_dir_fd,
+                pkg_rel_parts=(expected_id,),
+                allow_dirname_fallback=True,
+                expected_id=expected_id,
+            )
+        except (ThemeInstallationError, ThemeSecurityViolationError):
             return None
 
         def _stat_child(name: str) -> Optional[os.stat_result]:
@@ -1836,73 +2025,6 @@ class ThemeInstaller:
                 return os.stat(name, dir_fd=pkg_dir_fd, follow_symlinks=False)
             except FileNotFoundError:
                 return None
-
-        theme_id = expected_id
-        name = expected_id
-        version = "1.0"
-        author = "KDE Community"
-        description = "Global Theme package"
-
-        meta_json_st = _stat_child("metadata.json")
-        meta_desk_st = _stat_child("metadata.desktop")
-
-        if meta_json_st is not None and not stat.S_ISLNK(meta_json_st.st_mode) and stat.S_ISREG(meta_json_st.st_mode):
-            try:
-                raw_bytes = read_regular_file_dir_fd(
-                    pkg_dir_fd, "metadata.json", max_bytes=MAX_METADATA_FILE_BYTES
-                )
-                data = json.loads(raw_bytes.decode("utf-8"))
-                if not isinstance(data, dict):
-                    return None
-                kplugin = data.get("KPlugin", {})
-                if not isinstance(kplugin, dict):
-                    return None
-                if "Id" in kplugin:
-                    cand_id = kplugin["Id"]
-                    if not isinstance(cand_id, str) or cand_id != expected_id:
-                        return None
-                raw_name = kplugin.get("Name", "")
-                if isinstance(raw_name, str) and raw_name.strip():
-                    name = raw_name.strip()
-                if "Version" in kplugin and kplugin["Version"] is not None:
-                    version = str(kplugin["Version"])
-                raw_desc = kplugin.get("Description", "")
-                if isinstance(raw_desc, str) and raw_desc:
-                    description = raw_desc
-                authors = kplugin.get("Authors", [])
-                if authors and isinstance(authors, list):
-                    first = authors[0]
-                    if isinstance(first, dict) and isinstance(first.get("Name"), str) and first.get("Name"):
-                        author = first["Name"]
-                    elif isinstance(first, str) and first:
-                        author = first
-            except (SafeFilesystemError, OSError, json.JSONDecodeError, UnicodeDecodeError):
-                return None
-        elif meta_desk_st is not None and not stat.S_ISLNK(meta_desk_st.st_mode) and stat.S_ISREG(meta_desk_st.st_mode):
-            try:
-                raw_bytes = read_regular_file_dir_fd(
-                    pkg_dir_fd, "metadata.desktop", max_bytes=MAX_METADATA_FILE_BYTES
-                )
-                cfg = configparser.ConfigParser(interpolation=None)
-                cfg.optionxform = str
-                cfg.read_string(raw_bytes.decode("utf-8"))
-                if not cfg.sections():
-                    return None
-                sec = "Desktop Entry" if cfg.has_section("Desktop Entry") else cfg.sections()[0]
-                if cfg.has_option(sec, "X-KDE-PluginInfo-Name"):
-                    cand_id = cfg.get(sec, "X-KDE-PluginInfo-Name", fallback="")
-                    if cand_id != expected_id:
-                        return None
-                raw_name = cfg.get(sec, "Name", fallback="").strip()
-                if raw_name:
-                    name = raw_name
-                description = cfg.get(sec, "Comment", fallback=description)
-                author = cfg.get(sec, "X-KDE-PluginInfo-Author", fallback=author)
-                version = cfg.get(sec, "X-KDE-PluginInfo-Version", fallback=version)
-            except (SafeFilesystemError, OSError, configparser.Error, UnicodeDecodeError):
-                return None
-        else:
-            return None
 
         # Parse contents/defaults strictly via pinned descriptors
         components: Dict[str, str] = {}
@@ -1918,12 +2040,17 @@ class ThemeInstaller:
                     def_st = os.stat("defaults", dir_fd=contents_fd, follow_symlinks=False)
                 except FileNotFoundError:
                     def_st = None
-                if def_st is not None and not stat.S_ISLNK(def_st.st_mode) and stat.S_ISREG(def_st.st_mode):
-                    has_defaults = True
+                if (
+                    def_st is not None
+                    and not stat.S_ISLNK(def_st.st_mode)
+                    and stat.S_ISREG(def_st.st_mode)
+                    and def_st.st_size <= MAX_METADATA_FILE_BYTES
+                ):
                     try:
                         def_bytes = read_regular_file_dir_fd(
                             contents_fd, "defaults", max_bytes=MAX_METADATA_FILE_BYTES
                         )
+                        has_defaults = True
                         cfg = configparser.ConfigParser(interpolation=None)
                         cfg.optionxform = str
                         cfg.read_string(def_bytes.decode("utf-8"))
@@ -1955,12 +2082,12 @@ class ThemeInstaller:
                     os.close(contents_fd)
 
         return InstalledThemeInfo(
-            id=theme_id,
-            name=name,
+            id=validated.package_id,
+            name=validated.name,
             path=str(display_path),
-            version=version,
-            author=author,
-            description=description,
+            version=validated.version,
+            author=validated.author,
+            description=validated.description,
             is_user_installed=is_user,
             components=components,
             has_defaults=has_defaults,
@@ -2026,18 +2153,14 @@ class ThemeInstaller:
             # Discover and validate package metadata via pinned descriptors
             try:
                 pkg_dir_fd, pkg_rel_parts = self._locate_package_root_fd(extract_staging_fd)
-                pkg_id, _theme_name = self._validate_package_metadata_fd(pkg_dir_fd, pkg_rel_parts)
+                validated_meta = self._validate_package_metadata_fd(
+                    pkg_dir_fd, pkg_rel_parts, expected_id=expected_id
+                )
+                pkg_id = validated_meta.package_id
             except ThemeSecurityViolationError as e:
                 return False, f"Security check failed: {e}", None
             except ThemeInstallationError as e:
                 return False, f"Package validation error: {e}", None
-
-            if expected_id and pkg_id != expected_id:
-                return (
-                    False,
-                    f"Security check failed: archive package ID '{pkg_id}' does not match expected ID '{expected_id}'.",
-                    None,
-                )
 
             target_id = pkg_id
             if not is_valid_package_id(target_id):

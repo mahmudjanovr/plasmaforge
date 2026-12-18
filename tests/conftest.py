@@ -49,6 +49,25 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_per_test_xdg_and_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolate HOME and XDG_* per test under tmp_path without touching TMPDIR or live test flags."""
+    test_home = tmp_path / "pf_home"
+    test_config = test_home / ".config"
+    test_data = test_home / ".local" / "share"
+    test_cache = test_home / ".cache"
+
+    for directory in (test_config, test_data, test_cache):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("HOME", str(test_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(test_config))
+    monkeypatch.setenv("XDG_DATA_HOME", str(test_data))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(test_cache))
+
+
+@pytest.fixture(autouse=True)
 def _reset_global_config_cache() -> None:
     """Prevent cached AppConfig singleton from leaking state across tests."""
     import plasmaforge.core.config as cfg_mod

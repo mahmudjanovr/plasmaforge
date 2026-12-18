@@ -79,10 +79,16 @@ class DesktopController(QObject):
         applier: Optional[DesktopLayoutApplier] = None,
         catalog_service: Optional[WidgetCatalogService] = None,
         preset_manager: Optional[LayoutPresetManager] = None,
+        backup_manager: Optional[BackupManager] = None,
     ) -> None:
         super().__init__(parent)
         self._config = get_config()
-        self._backup_manager = BackupManager()
+        if backup_manager is not None:
+            self._backup_manager = backup_manager
+        elif applier is not None and isinstance(getattr(applier, "backup_manager", None), BackupManager):
+            self._backup_manager = applier.backup_manager
+        else:
+            self._backup_manager = BackupManager()
 
         inspector_config_dir = (
             applier.source_config_dir

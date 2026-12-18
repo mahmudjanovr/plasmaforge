@@ -26,6 +26,7 @@ from plasmaforge.core.theme_installer import (
     ThemeDownloader,
     ThemeInstaller,
     ThemePackageInspector,
+    is_valid_package_id,
 )
 
 
@@ -353,12 +354,32 @@ class StoreController(QObject):
     # ==========================================
     # Installed Themes State
     # ==========================================
+    @staticmethod
+    def _validated_package_dir_id(inst: InstalledThemeInfo) -> str:
+        """Return the validated package directory identity for user-installed themes."""
+        if inst.is_user_installed:
+            if inst.path:
+                dir_name = Path(inst.path).name
+                return dir_name if is_valid_package_id(dir_name) else ""
+            return inst.id if is_valid_package_id(inst.id) else ""
+        return inst.id
+
     @Slot()
     def refreshInstalledThemes(self) -> None:
         """Scan system and user paths for installed Look and Feel packages."""
         self._active_theme_id = self._applier.detect_active_theme_id()
         self._installed_themes = self._inspector.list_installed_themes(active_id=self._active_theme_id)
-        self._installed_map = {t.id: t for t in self._installed_themes}
+        installed_map: Dict[str, InstalledThemeInfo] = {}
+        # Index by validated directory identity first so a mismatched metadata Id cannot hijack another package.
+        for t in self._installed_themes:
+            dir_id = self._validated_package_dir_id(t)
+            if dir_id and dir_id not in installed_map:
+                installed_map[dir_id] = t
+        for t in self._installed_themes:
+            if t.id and t.id not in installed_map:
+                if not t.is_user_installed or not t.path or Path(t.path).name == t.id:
+                    installed_map[t.id] = t
+        self._installed_map = installed_map
 
         self._annotate_installed_status()
         self.installedThemesChanged.emit()
@@ -442,8 +463,9 @@ class StoreController(QObject):
         inst = self._find_installed_match(item)
         if inst:
             deps = [dep.to_dict() for dep in self._applier.inspect_theme_dependencies(inst)]
+            dir_id = self._validated_package_dir_id(inst)
             d["is_installed"] = True
-            d["installed_id"] = inst.id
+            d["installed_id"] = dir_id
             d["installed_version"] = inst.version
             d["installed_path"] = inst.path
             d["components"] = inst.components
@@ -451,6 +473,7 @@ class StoreController(QObject):
             d["missing_dependency_count"] = sum(1 for dep in deps if not dep["installed"])
             d["is_active"] = (
                 self._active_theme_id.lower() == inst.id.lower()
+                or self._active_theme_id.lower() == dir_id.lower()
                 or self._active_theme_id.lower() == inst.name.lower()
             )
         else:
@@ -594,7 +617,7 @@ class StoreController(QObject):
 
     @Slot(str)
     def uninstallTheme(self, theme_id: str) -> None:
-        """Safely uninstall a user-installed Look and Feel theme."""
+        """Safely uninstall a user-installed Look and Feel theme by validated directory identity."""
         with self._op_lock:
             busy_applying = self._is_applying
             busy_downloading = self._is_downloading
@@ -608,6 +631,25 @@ class StoreController(QObject):
             )
             self.operationCompleted.emit(msg, False)
             return
+        if not is_valid_package_id(theme_id):
+            self.operationCompleted.emit(f"Invalid theme package identifier: '{theme_id}'", False)
+            return
+        # Never allow a metadata-only ID mismatch to trigger deletion when no user package directory matches.
+        if self._installed_themes:
+            has_user_dir_match = any(
+                t.is_user_installed and self._validated_package_dir_id(t) == theme_id
+                for t in self._installed_themes
+            )
+            has_mismatched_meta_claim = any(
+                t.id == theme_id and self._validated_package_dir_id(t) != theme_id
+                for t in self._installed_themes
+            )
+            if not has_user_dir_match and has_mismatched_meta_claim:
+                self.operationCompleted.emit(
+                    f"Refusing to uninstall '{theme_id}': package metadata ID does not match directory identity.",
+                    False,
+                )
+                return
         ok, msg = self._installer.uninstall_theme(theme_id)
         self.operationCompleted.emit(msg, ok)
         if ok:
