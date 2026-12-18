@@ -26,6 +26,27 @@ USER_AGENT = "PlasmaForge/1.0 (KDE Plasma 6 Customization Studio; Linux)"
 HTML_TAG_CLEANER = re.compile(r"<[^>]+>")
 
 
+def _is_valid_https_url(url: str) -> bool:
+    """Return True only for well-formed HTTPS URLs with a valid hostname."""
+    if not isinstance(url, str) or not url:
+        return False
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    hostname = parsed.hostname
+    if not hostname or hostname.strip(".") == "":
+        return False
+    return True
+
+
 class StoreClientError(RuntimeError):
     """Base error for KDE Store API operations."""
 
@@ -279,9 +300,10 @@ class KdeStoreClient:
         if not summary and description:
             summary = description.split("\n")[0][:120]
 
-        detail_url = str(d.get("detailpage", f"https://store.kde.org/p/{raw_id}")).strip()
+        detail_raw = str(d.get("detailpage", f"https://store.kde.org/p/{raw_id}")).strip()
+        detail_url = detail_raw if _is_valid_https_url(detail_raw) else f"https://store.kde.org/p/{raw_id}"
 
-        # Collect preview pictures
+        # Collect preview pictures (HTTPS only)
         previews: List[str] = []
         thumbnails: List[str] = []
         for i in range(1, 11):
@@ -289,18 +311,18 @@ class KdeStoreClient:
             thumb_key = f"smallpreviewpic{i}"
             pic = str(d.get(pic_key, "")).strip()
             thumb = str(d.get(thumb_key, "")).strip()
-            if pic and pic.startswith("http"):
+            if _is_valid_https_url(pic):
                 previews.append(pic)
-            if thumb and thumb.startswith("http"):
+            if _is_valid_https_url(thumb):
                 thumbnails.append(thumb)
 
         primary_preview = previews[0] if previews else (thumbnails[0] if thumbnails else "")
 
-        # Collect download links
+        # Collect download links (strictly HTTPS with valid hostname)
         downloads: List[ThemeDownloadItem] = []
         for i in range(1, 15):
             link = str(d.get(f"downloadlink{i}", "")).strip()
-            if not link or not link.startswith("http"):
+            if not _is_valid_https_url(link):
                 continue
 
             dl_name = str(d.get(f"downloadname{i}", f"theme_{raw_id}_{i}.tar.gz")).strip()

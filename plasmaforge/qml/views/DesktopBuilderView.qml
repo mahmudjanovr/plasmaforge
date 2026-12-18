@@ -1090,8 +1090,10 @@ Item {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
-                                            DesktopCtrl.deleteCustomPreset(modelData.id)
-                                            AppCtrl.showToast("Deleted custom preset: " + modelData.name, "info")
+                                            var ok = DesktopCtrl.requestDeleteCustomPreset(modelData.id)
+                                            if (!ok) {
+                                                AppCtrl.showToast("Unable to request deletion for preset: " + modelData.name, "error")
+                                            }
                                         }
                                     }
                                 }
@@ -2790,6 +2792,119 @@ Item {
                                 desktopBuilderRoot.showSavePresetDialog = false
                             } else {
                                 AppCtrl.showToast("Failed to save preset.", "error")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==========================================
+    // DELETE CUSTOM LAYOUT PRESET CONFIRMATION MODAL OVERLAY
+    // ==========================================
+    Rectangle {
+        id: deletePresetModalOverlay
+        anchors.fill: parent
+        visible: DesktopCtrl.showPresetDeleteDialog
+        color: Qt.rgba(0, 0, 0, 0.65)
+        z: 102
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {}
+        }
+
+        PFCard {
+            id: deletePresetCard
+            anchors.centerIn: parent
+            width: Math.min(deletePresetModalOverlay.width - 48, 460)
+            height: Math.min(deletePresetCol.implicitHeight + (Theme.spaceXl * 2), deletePresetModalOverlay.height - 48)
+
+            MouseArea {
+                anchors.fill: parent
+            }
+
+            ColumnLayout {
+                id: deletePresetCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceXl
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Rectangle {
+                        width: 36
+                        height: 36
+                        radius: Theme.radiusMd
+                        color: Qt.rgba(0.94, 0.27, 0.27, 0.15)
+                        border.color: Theme.danger
+                        border.width: 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "🗑"
+                            font.pixelSize: 18
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            text: "Delete Layout Preset"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeLg
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+
+                        Text {
+                            text: "Are you sure you want to permanently delete custom layout preset '" + DesktopCtrl.deleteTargetPresetName + "'? This action cannot be undone."
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSm
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spaceSm
+                    spacing: Theme.spaceMd
+
+                    Item { Layout.fillWidth: true }
+
+                    PFButton {
+                        text: "Cancel"
+                        variant: "secondary"
+                        size: "md"
+                        onClicked: DesktopCtrl.cancelDeleteCustomPreset()
+                    }
+
+                    PFButton {
+                        text: "Delete Preset"
+                        variant: "danger"
+                        size: "md"
+                        onClicked: {
+                            var targetName = DesktopCtrl.deleteTargetPresetName
+                            var targetId = DesktopCtrl.deleteTargetPresetId
+                            var ok = DesktopCtrl.confirmDeleteCustomPreset(targetId)
+                            if (ok) {
+                                AppCtrl.showToast("Deleted custom preset: " + targetName, "info")
+                            } else {
+                                AppCtrl.showToast("Failed to delete custom preset: " + targetName, "error")
                             }
                         }
                     }

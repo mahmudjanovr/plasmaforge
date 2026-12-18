@@ -414,9 +414,15 @@ def test_desktop_controller_widget_catalog_and_presets(qapp: QGuiApplication, tm
     custom_ids = [p["id"] for p in ctrl.customPresets]
     assert "my_test_preset" in custom_ids
 
-    # Delete custom preset
-    ok_del = ctrl.deleteCustomPreset("my_test_preset")
+    # Direct unconfirmed deletion is blocked; two-step confirmation deletes custom preset
+    assert ctrl.deleteCustomPreset("my_test_preset") is False
+    assert (presets_dir / "my_test_preset.json").is_file()
+    assert ctrl.requestDeleteCustomPreset("my_test_preset") is True
+    assert ctrl.showPresetDeleteDialog is True
+    assert ctrl.deleteTargetPresetId == "my_test_preset"
+    ok_del = ctrl.confirmDeleteCustomPreset("my_test_preset")
     assert ok_del is True
+    assert ctrl.showPresetDeleteDialog is False
     assert not (presets_dir / "my_test_preset.json").exists()
 
 

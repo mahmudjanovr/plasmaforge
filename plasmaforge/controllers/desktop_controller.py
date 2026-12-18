@@ -32,6 +32,7 @@ from plasmaforge.core.layout_presets import (
     LayoutPreset,
     LayoutPresetManager,
     get_curated_layout_presets,
+    is_valid_preset_id,
 )
 from plasmaforge.core.transaction import TransactionResult, TransactionState
 from plasmaforge.core.widget_catalog import InstalledWidgetInfo, WidgetCatalogService
@@ -67,6 +68,8 @@ class DesktopController(QObject):
     widgetCatalogChanged = Signal()
     widgetCatalogLoadingChanged = Signal()
     customPresetsChanged = Signal()
+    presetDeleteDialogStateChanged = Signal()
+    presetOperationCompleted = Signal(str, bool)  # message, success
 
     def __init__(
         self,
@@ -126,6 +129,11 @@ class DesktopController(QObject):
         self._confirm_draft_digest = ""
         self._is_applying = False
         self._last_backup_id = ""
+
+        # Two-step custom preset deletion confirmation state
+        self._show_preset_delete_dialog = False
+        self._delete_target_preset_id = ""
+        self._delete_target_preset_name = ""
 
         # Selected panel state for granular editing
         self._selected_panel_id = ""
@@ -387,6 +395,18 @@ class DesktopController(QObject):
     @Property("QVariantList", notify=customPresetsChanged)
     def customPresets(self) -> List[Dict[str, Any]]:
         return [p.to_dict() for p in self._preset_manager.list_presets() if not p.is_builtin]
+
+    @Property(bool, notify=presetDeleteDialogStateChanged)
+    def showPresetDeleteDialog(self) -> bool:
+        return self._show_preset_delete_dialog
+
+    @Property(str, notify=presetDeleteDialogStateChanged)
+    def deleteTargetPresetId(self) -> str:
+        return self._delete_target_preset_id
+
+    @Property(str, notify=presetDeleteDialogStateChanged)
+    def deleteTargetPresetName(self) -> str:
+        return self._delete_target_preset_name
 
     @Property("QVariantList", notify=draftChanged)
     def selectedPanelApplets(self) -> List[str]:
@@ -776,17 +796,98 @@ class DesktopController(QObject):
             return True
         return False
 
+    def _clear_preset_delete_confirmation(self) -> None:
+        """Clear pending custom preset deletion confirmation state."""
+        changed = (
+            self._show_preset_delete_dialog
+            or bool(self._delete_target_preset_id)
+            or bool(self._delete_target_preset_name)
+        )
+        self._show_preset_delete_dialog = False
+        self._delete_target_preset_id = ""
+        self._delete_target_preset_name = ""
+        if changed:
+            self.presetDeleteDialogStateChanged.emit()
+
     @Slot(str, result=bool)
-    def deleteCustomPreset(self, preset_id: str) -> bool:
-        """Delete a saved custom layout preset."""
-        ok, msg = self._preset_manager.delete_preset(preset_id)
+    def requestDeleteCustomPreset(self, preset_id: str) -> bool:
+        """Open explicit confirmation state for deleting a custom layout preset."""
+        if not isinstance(preset_id, str) or not is_valid_preset_id(preset_id):
+            self._clear_preset_delete_confirmation()
+            self.presetOperationCompleted.emit("Invalid custom layout preset identifier.", False)
+            return False
+
+        preset = self._preset_manager.get_preset(preset_id)
+        if preset is None:
+            self._clear_preset_delete_confirmation()
+            self.presetOperationCompleted.emit(f"Custom layout preset '{preset_id}' not found.", False)
+            return False
+
+        if preset.is_builtin:
+            self._clear_preset_delete_confirmation()
+            self.presetOperationCompleted.emit("Cannot delete built-in curated layout presets.", False)
+            return False
+
+        self._delete_target_preset_id = preset.id
+        self._delete_target_preset_name = preset.name
+        self._show_preset_delete_dialog = True
+        self.presetDeleteDialogStateChanged.emit()
+        return True
+
+    @Slot()
+    def cancelDeleteCustomPreset(self) -> None:
+        """Cancel pending custom layout preset deletion."""
+        self._clear_preset_delete_confirmation()
+
+    @Slot(str, result=bool)
+    @Slot(result=bool)
+    def confirmDeleteCustomPreset(self, expected_preset_id: str = "") -> bool:
+        """Confirm and execute pending custom layout preset deletion (single-use)."""
+        was_open = self._show_preset_delete_dialog
+        target_id = self._delete_target_preset_id
+
+        # Consume pending confirmation state immediately before validation or I/O
+        self._clear_preset_delete_confirmation()
+
+        if not was_open or not isinstance(target_id, str) or not is_valid_preset_id(target_id):
+            self.presetOperationCompleted.emit(
+                "Explicit confirmation required before deleting a custom preset.",
+                False,
+            )
+            return False
+
+        if not isinstance(expected_preset_id, str):
+            self.presetOperationCompleted.emit(
+                "Invalid confirmation target preset identifier.",
+                False,
+            )
+            return False
+
+        if expected_preset_id != "" and expected_preset_id != target_id:
+            self.presetOperationCompleted.emit(
+                f"Preset deletion confirmation mismatch: expected '{expected_preset_id}', pending was '{target_id}'.",
+                False,
+            )
+            return False
+
+        ok, msg = self._preset_manager.delete_preset(target_id)
         if ok:
             self._presets = [p.to_dict() for p in self._preset_manager.list_presets()]
-            if self._selected_preset_id == preset_id:
+            if self._selected_preset_id == target_id:
                 self._selected_preset_id = ""
             self.customPresetsChanged.emit()
             self.layoutChanged.emit()
-            return True
+        self.presetOperationCompleted.emit(msg, ok)
+        return ok
+
+    @Slot(str, result=bool)
+    def deleteCustomPreset(self, preset_id: str) -> bool:
+        """Blocked direct deletion entry point: requires explicit two-step confirmation."""
+        # Do not delete or consume any pending confirmation state.
+        self.presetOperationCompleted.emit(
+            "Direct preset deletion requires explicit confirmation via requestDeleteCustomPreset() and confirmDeleteCustomPreset().",
+            False,
+        )
         return False
 
     @Slot(str, result="QVariantList")

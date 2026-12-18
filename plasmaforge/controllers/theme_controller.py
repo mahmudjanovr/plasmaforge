@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from plasmaforge.core.backup_manager import BackupManager
 from plasmaforge.core.color_scheme_applier import ApplyResult, KdeColorSchemeApplier
 from plasmaforge.core.config import get_config, save_config
 from plasmaforge.core.theme_presets import (
@@ -16,6 +17,7 @@ from plasmaforge.core.theme_presets import (
     ThemePreset,
     ThemePresetManager,
     ThemeTypography,
+    is_valid_preset_id,
     slugify_name,
 )
 from plasmaforge.core.themes import ThemeInspector
@@ -40,11 +42,24 @@ class ThemeController(QObject):
     presetDialogStateChanged = Signal()
     presetOperationCompleted = Signal(str, bool)  # message, success
 
-    def __init__(self, parent: QObject | None = None, storage_dir: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        storage_dir: Optional[Path] = None,
+        backup_manager: Optional[BackupManager] = None,
+        applier: Optional[KdeColorSchemeApplier] = None,
+    ) -> None:
         super().__init__(parent)
         self._config = get_config()
         self._inspector = ThemeInspector()
-        self._applier = KdeColorSchemeApplier(safe_mode=self._config.safe_mode)
+        self._applier = (
+            applier
+            if applier is not None
+            else KdeColorSchemeApplier(
+                safe_mode=self._config.safe_mode,
+                backup_manager=backup_manager,
+            )
+        )
         self._preset_manager = ThemePresetManager(storage_dir=storage_dir)
 
         self._schemes: List[Dict[str, Any]] = []
@@ -670,11 +685,27 @@ class ThemeController(QObject):
     @Slot(str)
     def requestDeletePreset(self, preset_id: str) -> None:
         """Prompt confirmation to delete a user preset."""
+        if not is_valid_preset_id(preset_id):
+            self._show_preset_delete_dialog = False
+            self._delete_target_preset_id = ""
+            self._delete_target_preset_name = ""
+            self.presetDialogStateChanged.emit()
+            self.presetOperationCompleted.emit("Invalid preset identifier.", False)
+            return
+
         preset = self._preset_manager.get_preset(preset_id)
         if not preset:
+            self._show_preset_delete_dialog = False
+            self._delete_target_preset_id = ""
+            self._delete_target_preset_name = ""
+            self.presetDialogStateChanged.emit()
             self.presetOperationCompleted.emit("Preset not found.", False)
             return
         if preset.is_builtin:
+            self._show_preset_delete_dialog = False
+            self._delete_target_preset_id = ""
+            self._delete_target_preset_name = ""
+            self.presetDialogStateChanged.emit()
             self.presetOperationCompleted.emit("Built-in presets cannot be deleted.", False)
             return
 
@@ -694,13 +725,14 @@ class ThemeController(QObject):
     @Slot(result=bool)
     def confirmDeletePreset(self) -> bool:
         """Execute deletion of the confirmed preset."""
+        was_open = self._show_preset_delete_dialog
         target_id = self._delete_target_preset_id
         self._show_preset_delete_dialog = False
         self._delete_target_preset_id = ""
         self._delete_target_preset_name = ""
         self.presetDialogStateChanged.emit()
 
-        if not target_id:
+        if not was_open or not is_valid_preset_id(target_id):
             return False
 
         ok, msg = self._preset_manager.delete_preset(target_id)
@@ -719,6 +751,9 @@ class ThemeController(QObject):
         pid = preset_id.strip() if preset_id.strip() else self._current_preset_id
         if not pid:
             self.presetOperationCompleted.emit("No preset selected for export.", False)
+            return False
+        if not is_valid_preset_id(pid):
+            self.presetOperationCompleted.emit("Invalid preset identifier for export.", False)
             return False
 
         dest = Path(dest_path) if dest_path.strip() else (Path.home() / f"{pid}_theme.json")

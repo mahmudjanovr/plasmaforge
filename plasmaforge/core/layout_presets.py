@@ -9,17 +9,58 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import os
 import re
-import tempfile
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from plasmaforge.core.desktop_layout import DesktopLayout, PanelConfig
+from plasmaforge.core.safe_fs import (
+    SafeFilesystemError,
+    _lstat_if_exists,
+    atomic_write_json_dir_fd,
+    ensure_validated_directory,
+    open_validated_directory_fd,
+    read_regular_file_dir_fd,
+    validate_directory_chain,
+)
 
 logger = logging.getLogger(__name__)
 
 PRESET_SCHEMA_VERSION = 1
+SAFE_PRESET_ID_PATTERN = re.compile(r"\A[A-Za-z0-9_\-]{1,128}\Z")
+
+
+def is_valid_preset_id(preset_id: str) -> bool:
+    """Validate a layout preset ID against a strict allowlist.
+
+    Rejects empty strings, '.', '..', dots, path separators, null bytes, and whitespace.
+    """
+    if not isinstance(preset_id, str) or not preset_id:
+        return False
+    if preset_id in (".", "..") or "." in preset_id:
+        return False
+    if "/" in preset_id or "\\" in preset_id or "\x00" in preset_id:
+        return False
+    if any(ch.isspace() for ch in preset_id):
+        return False
+    return bool(SAFE_PRESET_ID_PATTERN.match(preset_id))
+
+
+def _validate_directory_chain(
+    raw_dir: Path, must_exist: bool = False, label: str = "preset storage directory"
+) -> Tuple[bool, Optional[Path], str]:
+    """Validate every path component from a trusted root down to raw_dir using O_DIRECTORY|O_NOFOLLOW."""
+    return validate_directory_chain(raw_dir, must_exist=must_exist, label=label)
+
+
+def _ensure_validated_directory(
+    raw_dir: Path, label: str = "preset storage directory"
+) -> Tuple[bool, Optional[Path], str]:
+    """Validate every component from a trusted root and create missing components via pinned dir_fd."""
+    return ensure_validated_directory(raw_dir, mode=0o755, label=label)
 
 
 @dataclass
@@ -72,7 +113,7 @@ class LayoutPreset:
     def validate(self) -> List[str]:
         """Validate preset schema, bounds, and parameters."""
         errors: List[str] = []
-        if not self.id or not re.match(r"^[a-zA-Z0-9_\-]+$", self.id):
+        if not is_valid_preset_id(self.id):
             errors.append(f"Invalid preset ID '{self.id}'. Only alphanumeric characters, dashes, and underscores allowed.")
         if not self.name.strip():
             errors.append("Preset name cannot be empty.")
@@ -265,105 +306,283 @@ class LayoutPresetManager:
     """Manages saving, loading, importing, exporting, and validation of desktop layout presets."""
 
     def __init__(self, storage_dir: Optional[Path] = None) -> None:
-        self.storage_dir = storage_dir or (Path.home() / ".local" / "share" / "plasmaforge" / "layout_presets")
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
+        self.storage_dir = Path(storage_dir) if storage_dir is not None else (
+            Path.home() / ".local" / "share" / "plasmaforge" / "layout_presets"
+        )
+        # Do not eagerly mkdir() in __init__ so symlinked ancestors can never be created or traversed.
+
+    def _validate_storage_dir(self, must_exist: bool = False) -> Tuple[bool, Optional[Path], str]:
+        """Verify every component of preset storage directory from a trusted base has no symlinks."""
+        return _validate_directory_chain(
+            self.storage_dir, must_exist=must_exist, label="preset storage directory"
+        )
+
+    def _resolve_preset_file(
+        self, preset_id: str, must_exist: bool = False
+    ) -> Tuple[bool, Optional[Path], str]:
+        """Validate preset_id and verify target file is an immediate non-symlink child of storage_dir."""
+        if not is_valid_preset_id(preset_id):
+            return (
+                False,
+                None,
+                f"Security check failed: invalid preset identifier '{preset_id}'.",
+            )
+
+        ok_root, resolved_root, root_err = self._validate_storage_dir(must_exist=must_exist)
+        if not ok_root or resolved_root is None:
+            return False, None, root_err
+
+        expected_name = f"{preset_id}.json"
+        target_file = self.storage_dir / expected_name
+        target_st = _lstat_if_exists(target_file)
+        if target_st is not None:
+            if stat.S_ISLNK(target_st.st_mode):
+                return (
+                    False,
+                    None,
+                    f"Security violation: preset file '{target_file}' is a symbolic link.",
+                )
+            if not stat.S_ISREG(target_st.st_mode):
+                return (
+                    False,
+                    None,
+                    f"Security violation: preset path '{target_file}' is not a regular file.",
+                )
+        elif must_exist:
+            return False, None, f"Preset '{preset_id}' not found."
+
+        try:
+            resolved_target = target_file.resolve()
+        except OSError as e:
+            return False, None, f"Failed to resolve preset path: {e}"
+
+        if (
+            resolved_target == resolved_root
+            or resolved_target.parent != resolved_root
+            or resolved_target.name != expected_name
+            or not resolved_target.is_relative_to(resolved_root)
+        ):
+            return (
+                False,
+                None,
+                f"Security violation: preset path for '{preset_id}' escapes '{self.storage_dir}'.",
+            )
+
+        return True, target_file, ""
 
     def list_presets(self) -> List[LayoutPreset]:
-        """List all available presets (built-in curated presets + user saved presets)."""
+        """List all available presets (built-in curated presets + validated user saved presets)."""
         presets: Dict[str, LayoutPreset] = {}
 
         # 1. Built-in presets
+        builtin_ids: Set[str] = set()
         for p in get_curated_layout_presets():
             presets[p.id] = p
+            builtin_ids.add(p.id)
 
-        # 2. User presets from storage directory
-        if self.storage_dir.is_dir():
-            for file_path in self.storage_dir.glob("*.json"):
-                if file_path.is_file():
-                    try:
-                        data = json.loads(file_path.read_text(encoding="utf-8"))
-                        preset = LayoutPreset.from_dict(data)
-                        preset.is_builtin = False
-                        presets[preset.id] = preset
-                    except Exception as e:
-                        logger.warning("Failed to load preset from %s: %s", file_path, e)
+        # 2. User presets from a single pinned storage directory descriptor
+        try:
+            dir_fd = open_validated_directory_fd(
+                self.storage_dir, create=False, label="preset storage directory"
+            )
+        except (FileNotFoundError, SafeFilesystemError, OSError):
+            return list(presets.values())
+
+        try:
+            for fname in sorted(os.listdir(dir_fd)):
+                if not fname.endswith(".json"):
+                    continue
+                stem = fname[:-5]
+                if not is_valid_preset_id(stem):
+                    continue
+                file_path = self.storage_dir / fname
+                try:
+                    st = os.stat(fname, dir_fd=dir_fd, follow_symlinks=False)
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                        continue
+                    raw_bytes = read_regular_file_dir_fd(dir_fd, fname)
+                    data = json.loads(raw_bytes.decode("utf-8"))
+                    if not isinstance(data, dict):
+                        continue
+                    preset = LayoutPreset.from_dict(data)
+                    if not is_valid_preset_id(preset.id):
+                        logger.warning("Skipping preset %s with invalid ID %r", file_path, preset.id)
+                        continue
+                    if preset.id != stem:
+                        logger.warning(
+                            "Skipping preset %s: ID %r does not match filename stem %r",
+                            file_path,
+                            preset.id,
+                            stem,
+                        )
+                        continue
+                    if preset.id in builtin_ids:
+                        logger.warning("Skipping preset %s attempting to shadow built-in ID %r", file_path, preset.id)
+                        continue
+                    preset.is_builtin = False
+                    presets[preset.id] = preset
+                except Exception as e:
+                    logger.warning("Failed to load preset from %s: %s", file_path, e)
+        finally:
+            os.close(dir_fd)
 
         return list(presets.values())
 
     def get_preset(self, preset_id: str) -> Optional[LayoutPreset]:
-        """Retrieve a preset by ID."""
+        """Retrieve a preset by validated ID."""
+        if not is_valid_preset_id(preset_id):
+            return None
         for p in self.list_presets():
             if p.id == preset_id:
                 return p
         return None
 
     def save_preset(self, preset: LayoutPreset, overwrite: bool = False) -> Tuple[bool, str]:
-        """Save a layout preset atomically to the user presets directory."""
+        """Save a layout preset atomically using a single pinned storage directory descriptor."""
         errors = preset.validate()
         if errors:
             return False, f"Preset validation failed: {'; '.join(errors)}"
 
-        if preset.is_builtin:
+        builtin_ids = {p.id for p in get_curated_layout_presets()}
+        if preset.is_builtin or preset.id in builtin_ids:
             return False, "Cannot overwrite built-in layout presets."
 
-        target_file = self.storage_dir / f"{preset.id}.json"
-        if target_file.exists() and not overwrite:
-            return False, f"Preset '{preset.id}' already exists. Enable overwrite to replace."
-
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
-
         try:
-            # Atomic write via temporary file
-            temp_file = target_file.with_suffix(".tmp")
-            data = preset.to_dict()
-            with open(temp_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-                f.flush()
-                import os
-                os.fsync(f.fileno())
+            dir_fd = open_validated_directory_fd(
+                self.storage_dir, create=True, mode=0o755, label="preset storage directory"
+            )
+        except SafeFilesystemError as e:
+            return False, str(e)
+        except OSError as e:
+            return False, f"Failed to open preset storage directory '{self.storage_dir}': {e}"
 
-            temp_file.replace(target_file)
+        expected_name = f"{preset.id}.json"
+        target_file = self.storage_dir / expected_name
+        try:
+            try:
+                existing_st = os.stat(expected_name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                existing_st = None
+            if existing_st is not None:
+                if stat.S_ISLNK(existing_st.st_mode):
+                    return False, f"Security violation: preset file '{target_file}' is a symbolic link."
+                if not stat.S_ISREG(existing_st.st_mode):
+                    return False, f"Security violation: preset path '{target_file}' is not a regular file."
+                if not overwrite:
+                    return False, f"Preset '{preset.id}' already exists. Enable overwrite to replace."
+
+            payload = json.dumps(preset.to_dict(), indent=2)
+            ok_write, write_err = atomic_write_json_dir_fd(
+                dir_fd, expected_name, payload, overwrite=overwrite, display_dir=self.storage_dir
+            )
+            if not ok_write:
+                return False, write_err
             return True, f"Preset '{preset.name}' saved successfully."
         except Exception as e:
             return False, f"Failed to save preset: {e}"
+        finally:
+            os.close(dir_fd)
 
     def delete_preset(self, preset_id: str) -> Tuple[bool, str]:
-        """Delete a custom preset from the user storage directory."""
-        target_file = self.storage_dir / f"{preset_id}.json"
-        if not target_file.is_file():
-            # Check if user tried to delete a builtin
-            for p in get_curated_layout_presets():
-                if p.id == preset_id:
-                    return False, "Built-in presets cannot be deleted."
-            return False, f"Preset '{preset_id}' not found."
+        """Delete a custom preset from the user storage directory using a single pinned dir_fd."""
+        if not is_valid_preset_id(preset_id):
+            return False, f"Security check failed: invalid preset identifier '{preset_id}'."
+
+        for p in get_curated_layout_presets():
+            if p.id == preset_id:
+                return False, "Built-in presets cannot be deleted."
 
         try:
-            target_file.unlink()
+            dir_fd = open_validated_directory_fd(
+                self.storage_dir, create=False, label="preset storage directory"
+            )
+        except FileNotFoundError:
+            return False, f"Preset storage directory '{self.storage_dir}' does not exist."
+        except SafeFilesystemError as e:
+            return False, str(e)
+        except OSError as e:
+            return False, f"Failed to open preset storage directory '{self.storage_dir}': {e}"
+
+        expected_name = f"{preset_id}.json"
+        target_file = self.storage_dir / expected_name
+        try:
+            try:
+                target_st = os.stat(expected_name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False, f"Preset '{preset_id}' not found."
+
+            if stat.S_ISLNK(target_st.st_mode):
+                return False, f"Security violation: preset file '{target_file}' is a symbolic link."
+            if not stat.S_ISREG(target_st.st_mode):
+                return False, f"Security violation: preset path '{target_file}' is not a regular file."
+
+            os.unlink(expected_name, dir_fd=dir_fd)
             return True, f"Preset '{preset_id}' deleted."
+        except FileNotFoundError:
+            return False, f"Preset '{preset_id}' not found."
         except Exception as e:
             return False, f"Failed to delete preset: {e}"
+        finally:
+            os.close(dir_fd)
 
     def export_preset(self, preset_id: str, target_file: Path) -> Tuple[bool, str]:
-        """Export a preset to an external JSON file."""
+        """Export a validated preset to a safe external JSON file using a single pinned dir_fd."""
+        if not is_valid_preset_id(preset_id):
+            return False, f"Security check failed: invalid preset identifier '{preset_id}'."
+
         preset = self.get_preset(preset_id)
         if not preset:
             return False, f"Preset '{preset_id}' not found."
 
+        target_path = Path(target_file)
+        if ".." in target_path.parts or not target_path.name or target_path.name in (".", ".."):
+            return False, f"Security violation: unsafe export destination '{target_path}'."
+
         try:
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_file, "w", encoding="utf-8") as f:
-                json.dump(preset.to_dict(), f, indent=2)
-            return True, f"Preset exported to {target_file}"
+            dir_fd = open_validated_directory_fd(
+                target_path.parent, create=True, mode=0o755, label="export destination directory"
+            )
+        except SafeFilesystemError as e:
+            return False, str(e)
+        except OSError as e:
+            return False, f"Failed to open export destination directory '{target_path.parent}': {e}"
+
+        try:
+            payload = json.dumps(preset.to_dict(), indent=2)
+            ok_write, write_err = atomic_write_json_dir_fd(
+                dir_fd, target_path.name, payload, overwrite=True, display_dir=target_path.parent
+            )
+            if not ok_write:
+                return False, write_err
+            return True, f"Preset exported to {target_path}"
         except Exception as e:
             return False, f"Export failed: {e}"
+        finally:
+            os.close(dir_fd)
 
     def import_preset(self, source_file: Path) -> Tuple[bool, Optional[LayoutPreset], str]:
-        """Import a preset from an external JSON file into user storage."""
-        if not source_file.is_file():
-            return False, None, f"File {source_file} does not exist."
+        """Import a preset from an external JSON file into user storage using a pinned dir_fd."""
+        source_path = Path(source_file)
+        if ".." in source_path.parts or not source_path.name or source_path.name in (".", ".."):
+            return False, None, f"Security violation: unsafe import source '{source_path}'."
 
         try:
-            data = json.loads(source_file.read_text(encoding="utf-8"))
+            src_dir_fd = open_validated_directory_fd(
+                source_path.parent, create=False, label="import source directory"
+            )
+        except FileNotFoundError:
+            return False, None, f"File {source_file} does not exist."
+        except SafeFilesystemError as e:
+            return False, None, str(e)
+        except OSError as e:
+            return False, None, f"Failed to open import source directory: {e}"
+
+        try:
+            try:
+                raw_bytes = read_regular_file_dir_fd(src_dir_fd, source_path.name)
+            except FileNotFoundError:
+                return False, None, f"File {source_file} does not exist."
+            data = json.loads(raw_bytes.decode("utf-8"))
             preset = LayoutPreset.from_dict(data)
             preset.is_builtin = False
 
@@ -378,6 +597,8 @@ class LayoutPresetManager:
             return True, preset, f"Imported preset '{preset.name}' successfully."
         except Exception as e:
             return False, None, f"Failed to parse preset file: {e}"
+        finally:
+            os.close(src_dir_fd)
 
     def check_missing_widgets(self, preset: LayoutPreset | str, installed_plugin_ids: Set[str] | Any) -> List[str]:
         """Return list of required widgets for preset that are missing on the system."""

@@ -240,36 +240,40 @@ def test_download_md5_verification_failure(tmp_path: Path) -> None:
     dl_file = tmp_path / "download.tar.gz"
     dl_file.write_bytes(b"content")
 
-    downloader = ThemeDownloader()
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     mock_resp = MagicMock()
     mock_resp.getcode.return_value = 200
     mock_resp.headers = {"Content-Length": "7"}
     mock_resp.read.side_effect = [b"content", b""]
 
-    with patch("urllib.request.urlopen") as mock_url:
-        mock_url.return_value.__enter__.return_value = mock_resp
-        with pytest.raises(ThemeInstallationError) as exc_info:
-            downloader.download_to_file(
-                url="https://fake.url/theme.tar.gz",
-                target_path=dl_file,
-                expected_md5="00000000000000000000000000000000",
-            )
-        assert "MD5 mismatch" in str(exc_info.value)
-        assert not dl_file.exists()
+    mock_opener = MagicMock()
+    mock_opener.open.return_value.__enter__.return_value = mock_resp
+    downloader = ThemeDownloader(opener=mock_opener)
+
+    with pytest.raises(ThemeInstallationError) as exc_info:
+        downloader.download_to_file(
+            url="https://fake.url/theme.tar.gz",
+            target_path=dl_file,
+            expected_md5="00000000000000000000000000000000",
+        )
+    assert "MD5 mismatch" in str(exc_info.value)
+    assert not dl_file.exists()
 
 
 def test_download_cancellation(tmp_path: Path) -> None:
     """Verify download cancellation cleans up partial file."""
     dl_file = tmp_path / "download_cancel.tar.gz"
-    downloader = ThemeDownloader()
 
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     mock_resp = MagicMock()
     mock_resp.getcode.return_value = 200
     mock_resp.headers = {"Content-Length": "1000"}
+
+    mock_opener = MagicMock()
+    mock_opener.open.return_value.__enter__.return_value = mock_resp
+    downloader = ThemeDownloader(opener=mock_opener)
 
     def side_effect_read(size):
         downloader.cancel()
@@ -277,15 +281,13 @@ def test_download_cancellation(tmp_path: Path) -> None:
 
     mock_resp.read.side_effect = side_effect_read
 
-    with patch("urllib.request.urlopen") as mock_url:
-        mock_url.return_value.__enter__.return_value = mock_resp
-        with pytest.raises(ThemeInstallationError) as exc_info:
-            downloader.download_to_file(
-                url="https://fake.url/theme.tar.gz",
-                target_path=dl_file,
-            )
-        assert "cancelled" in str(exc_info.value).lower()
-        assert not dl_file.exists()
+    with pytest.raises(ThemeInstallationError) as exc_info:
+        downloader.download_to_file(
+            url="https://fake.url/theme.tar.gz",
+            target_path=dl_file,
+        )
+    assert "cancelled" in str(exc_info.value).lower()
+    assert not dl_file.exists()
 
 
 def test_atomic_reinstall_rollback_on_verification_failure(tmp_path: Path) -> None:
@@ -305,17 +307,17 @@ def test_atomic_reinstall_rollback_on_verification_failure(tmp_path: Path) -> No
 
     from unittest.mock import patch
 
-    real_inspect = installer.inspector.inspect_package_directory
+    real_verify = installer._verify_installed_package_fd
     call_count = {"n": 0}
 
-    def fail_on_final_verify(pkg_path: Path, is_user: bool = True):
+    def fail_on_final_verify(pkg_dir_fd: int, expected_id: str, display_path: Path, is_user: bool = True):
         call_count["n"] += 1
         if call_count["n"] == 1:
-            return real_inspect(pkg_path, is_user=is_user)
+            return real_verify(pkg_dir_fd, expected_id, display_path, is_user=is_user)
         # Simulate post-swap verification failure on final target
         return None
 
-    with patch.object(installer.inspector, "inspect_package_directory", side_effect=fail_on_final_verify):
+    with patch.object(installer, "_verify_installed_package_fd", side_effect=fail_on_final_verify):
         ok, msg, info = installer.install_from_archive(archive, force_overwrite=True)
 
     assert ok is False
@@ -338,7 +340,7 @@ def test_fresh_install_failure_leaves_no_partial_directory(tmp_path: Path) -> No
     installer = ThemeInstaller(user_install_dir=user_install_dir, safe_mode=False)
     from unittest.mock import patch
 
-    with patch.object(installer.inspector, "inspect_package_directory", return_value=None):
+    with patch.object(installer, "_verify_installed_package_fd", return_value=None):
         ok, msg, info = installer.install_from_archive(archive)
 
     assert ok is False
